@@ -26,11 +26,20 @@ const attributes = (values: Record<string, Value>) =>
   Object.entries(values).flatMap(([key, v]) => (v === undefined || v === null ? [] : [{ key, value: encode(v) }]));
 
 function attributesOf(event: TelemetryEvent): Record<string, Value> {
+  const { identity, referral } = event;
   const common = {
     "log.record.uid": event.eventId,
     "server.address": event.site,
     "geo.country.iso_code": event.net.country,
     "web_agent.visitor_key": event.net.visitorKey,
+    "web_agent.name": identity?.name,
+    "web_agent.operator": identity?.operator,
+    "web_agent.class": identity?.class,
+    "web_agent.identity.status": identity?.status,
+    "web_agent.identity.method": identity?.edgeCheck.method,
+    "web_agent.referral.source": referral?.source,
+    "web_agent.referral.via": referral?.via,
+    "web_agent.referral.paid": referral?.paid,
   };
   if (event.kind === "page") {
     const { page, binding } = event;
@@ -46,12 +55,13 @@ function attributesOf(event: TelemetryEvent): Record<string, Value> {
       "web_page.embedded": page.embedded,
       "web_page.referrer_origin": page.referrerOrigin,
       "web_page.utm_source": page.utmSource,
+      "web_page.ai_browser": page.aiBrowser,
       "web_page.token_status": binding.status,
       "web_page.token_id": binding.tokenId,
       "user_agent.synthetic.type": page.automation ? "bot" : undefined,
     };
   }
-  const { request, client, identity, referral, mcp } = event;
+  const { request, client, mcp } = event;
   const bot = identity !== null || client.kind === "automated_browser" || client.kind === "http_client";
   return {
     ...common,
@@ -60,17 +70,11 @@ function attributesOf(event: TelemetryEvent): Record<string, Value> {
     "url.path": request.path,
     "user_agent.original": client.ua,
     "user_agent.synthetic.type": identity?.class === "monitor" ? "test" : bot ? "bot" : undefined,
-    "web_agent.name": identity?.name,
-    "web_agent.operator": identity?.operator,
-    "web_agent.class": identity?.class,
-    "web_agent.identity.status": identity?.status,
-    "web_agent.identity.method": identity?.edgeCheck.method,
     "web_agent.client.kind": client.kind,
     "web_agent.client.evidence": client.evidence,
     "web_agent.surface": request.surface,
     "web_agent.outcome": request.outcome,
     "web_agent.hint": event.hint,
-    "web_agent.referral.source": referral?.source,
     "web_agent.sample_rate": event.sampleRate,
     "web_page.token_id": event.tokenId,
     "mcp.method.name": mcp?.method,

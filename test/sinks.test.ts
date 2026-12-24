@@ -79,6 +79,18 @@ describe("otlpSink", () => {
     expect(second.eventName).toBe("web_page.view");
     expect(flat(second.attributes)).toMatchObject({ "web_page.interacted": false, "web_page.token_status": "ok" });
     expect(JSON.stringify(body)).not.toContain(ADDRESS);
+    // Where a visitor came from, and who reported a page, are there for page events as well.
+    const { body: arrivals } = await send([
+      request(4, { referral: { source: "chatgpt", via: "marker", paid: true } }),
+      page(4, { page: { aiBrowser: "comet" }, referral: { source: "chatgpt", via: "marker", paid: true } }),
+      page(5, { page: { automation: 4 }, identity: { name: "Googlebot", operator: "google", class: "search_crawler", status: "verified", verifiable: true, edgeCheck: { method: "ip_snapshot", result: "match" } } }),
+    ]);
+    const [asked, came, reported] = arrivals.resourceLogs[0].scopeLogs[0].logRecords.map((r: { attributes: Attr[] }) => flat(r.attributes));
+    const source = { "web_agent.referral.source": "chatgpt", "web_agent.referral.via": "marker", "web_agent.referral.paid": true };
+    expect(asked).toMatchObject(source);
+    expect(came).toMatchObject({ ...source, "web_page.ai_browser": "comet" });
+    expect(came).not.toHaveProperty(["web_agent.name"]);
+    expect(reported).toMatchObject({ "web_agent.name": "Googlebot", "web_agent.operator": "google", "web_agent.class": "search_crawler", "web_agent.identity.status": "verified", "web_agent.identity.method": "ip_snapshot", "user_agent.synthetic.type": "bot" });
     // People get no bot attribute, and unknown values are left out instead of sent as null.
     const { body: person } = await send([request(3, { request: { status: null } }) as RequestEvent]);
     const attributes = flat(person.resourceLogs[0].scopeLogs[0].logRecords[0].attributes);

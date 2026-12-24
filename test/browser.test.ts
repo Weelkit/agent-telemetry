@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { chromium, firefox, webkit, type Browser, type Page } from "playwright-core";
 import { agentTelemetry } from "../src/adapters/node";
 import type { PageEvent, RequestEvent } from "../src/index";
+import { describeVisitor, labelEvents } from "../src/labels";
 import { collect, listen, SECRET } from "./helpers/http";
 import { until } from "./helpers/victim";
 
@@ -19,6 +20,51 @@ const PAGES: Record<string, string> = {
   "/frame": page('<iframe src="/b"></iframe>'),
   "/kept": page('<a id=b href="/b">b</a>'),
   "/worker": page("<script>navigator.serviceWorker.register('/sw.js')</script>"),
+  "/soon": page('<script type="speculationrules">{"prerender":[{"urls":["/b"],"eagerness":"immediate"}]}</script><script>if (location.search) setTimeout(() => (location.href = "/b"), 1300)</script>'),
+  "/hover": page('<a id=b href="/b" onmouseover="document.head.append(Object.assign(document.createElement(`link`),{rel:`prefetch`,href:`/b`}))">b</a>'),
+};
+/** Answers every page that these tests open. */
+const pages =
+  (telemetry: ReturnType<typeof agentTelemetry>, port: () => number): http.RequestListener =>
+  (req, res) =>
+    telemetry(req, res, () => {
+      const path = req.url!.split("?")[0]!;
+      if (path === "/sw.js") return void res.setHeader("content-type", "text/javascript").end("onactivate=()=>clients.claim();onfetch=(e)=>e.respondWith(fetch(e.request))");
+      if (path === "/kept") res.setHeader("cache-control", "max-age=600");
+      if (path === "/file.csv") return void res.setHeader("content-type", "text/csv").end("a,b");
+      res.setHeader("content-type", "text/html").end((PAGES[path] ?? page("other")).replace("PORT", String(port())));
+    });
+
+/** What each router does with the address when it starts, and when somebody opens `to`. */
+const ROUTERS: Record<string, { start(): void; open(to: string): void }> = {
+  "React Router": {
+    start: () => history.replaceState({ ...history.state, idx: 0 }, ""),
+    open: (to) => history.pushState({ usr: null, key: "k", idx: 1 }, "", to),
+  },
+  "Next.js": {
+    start: () => history.replaceState({ __NA: true }, "", location.href),
+    open: (to) => {
+      history.pushState({ __NA: true }, "", to);
+      history.replaceState({ __NA: true, tree: 1 }, "", to);
+      history.replaceState({ __NA: true, tree: 2 }, "", to);
+    },
+  },
+  Turbo: {
+    start: () => history.replaceState({ turbo: { restorationIdentifier: "a" } }, "", location.href),
+    open: (to) => {
+      history.pushState({ turbo: { restorationIdentifier: "b" } }, "", to);
+      // It replaces the body and runs the scripts in it again.
+      document.body.append(Object.assign(document.createElement("script"), { src: "/_a/b.js" }));
+    },
+  },
+  Astro: {
+    start: () => history.replaceState({ index: 0, scrollX, scrollY }, ""),
+    open: (to) => {
+      history.replaceState({ index: 0, scrollX: 0, scrollY: 40 }, "");
+      history.pushState({ index: 1, scrollX: 0, scrollY: 0 }, "", to);
+      history.replaceState({ index: 1, scrollX: 0, scrollY: 80 }, "");
+    },
+  },
 };
 
 const engines = {
@@ -53,15 +99,7 @@ for (const [name, launch] of Object.entries(engines)) {
 
     beforeAll(async () => {
       const telemetry = agentTelemetry({ siteSecret: SECRET, maxBatchSize: 1, sink });
-      const app: http.RequestListener = (req, res) =>
-        telemetry(req, res, () => {
-          const path = req.url!.split("?")[0]!;
-          if (path === "/sw.js") return void res.setHeader("content-type", "text/javascript").end("onactivate=()=>clients.claim();onfetch=(e)=>e.respondWith(fetch(e.request))");
-          if (path === "/kept") res.setHeader("cache-control", "max-age=600");
-          if (path === "/file.csv") return void res.setHeader("content-type", "text/csv").end("a,b");
-          res.setHeader("content-type", "text/html").end((PAGES[path] ?? page("other")).replace("PORT", String(site.port)));
-        });
-      site = await listen(app);
+      site = await listen(pages(telemetry, () => site.port));
     });
     afterAll(async () => {
       await browser!.close();
@@ -80,6 +118,36 @@ for (const [name, launch] of Object.entries(engines)) {
       expect(view!.page.automation & 1).toBe(1);
       expect(view!.binding.tokenId).toBe(request.tokenId);
       expect(view!.net.visitorKey).toBe(request.net.visitorKey);
+      // It says webdriver, so nobody takes it for a visitor with a mouse.
+      expect(labelEvents(events).map((l) => [l.label.label, l.label.confidence, describeVisitor(l).kind])).toEqual(Array(2).fill(["automation", "strong", "automation"]));
+    });
+
+    it("a visitor is known while the page is still open, and so is the first input", async () => {
+      await visit("/a");
+      const opened = Date.now();
+      await until(() => views().length > 0, 5000);
+      expect(Date.now() - opened).toBeLessThan(3000); // Two seconds, and some patience with a busy computer.
+      expect(views()).toMatchObject([{ page: { seq: 0, visibleMs: 1000, interacted: false }, binding: { status: "ok" } }]);
+      await tab.waitForTimeout(1500);
+      expect(views()).toHaveLength(1); // Nothing new, nothing sent.
+
+      const pressed = Date.now();
+      await tab.mouse.click(300, 300);
+      await until(() => views().length > 1, 5000);
+      expect(Date.now() - pressed).toBeLessThan(1000);
+      expect(views()[1]).toMatchObject({ page: { seq: 1, interacted: true, instance: views()[0]!.page.instance } });
+      await tab.mouse.click(310, 310);
+      await tab.waitForTimeout(300);
+      expect(views()).toHaveLength(2);
+      await leave(1);
+      expect(latest()).toHaveLength(1);
+      expect(views().length).toBeLessThanOrEqual(3);
+    });
+
+    it("a visit of less than a second is one snapshot", async () => {
+      await visit("/a");
+      await leave(1);
+      expect(views()).toMatchObject([{ page: { path: "/a", visibleMs: 0, interacted: false } }]);
     });
 
     it("following links reports the pages shown, and nothing about where else they lead", async () => {
@@ -113,6 +181,20 @@ for (const [name, launch] of Object.entries(engines)) {
       await leave(expected.length);
       expect(latest().map((e) => e.page.path)).toEqual(expected);
       expect(latest().every((e) => e.binding.status === "ok")).toBe(true);
+    });
+
+    it.each(Object.entries(ROUTERS))("one view per route with the way %s changes the address", async (_name, router) => {
+      await visit("/a");
+      await tab.evaluate(router.start);
+      for (const to of ["/r1?tab=1", "/r2"]) {
+        await tab.evaluate(router.open, to);
+        await tab.waitForTimeout(100);
+      }
+      await tab.goBack();
+      const expected = ["/a", "/r1", "/r2", "/r1"];
+      await leave(expected.length);
+      expect(latest().map((e) => e.page.path)).toEqual(expected);
+      expect(latest().map((e) => e.page.nav)).toEqual(["load", "spa", "spa", "spa"]);
     });
 
     it("hiding and returning adds to the same view", async () => {
@@ -169,6 +251,11 @@ for (const [name, launch] of Object.entries(engines)) {
       await tab.waitForTimeout(1200);
       await until(() => views().length > 0, 3000);
       expect(latest()[0]).toMatchObject({ page: { path: "/worker" }, binding: { status: "ok" } });
+      await tab.mouse.click(300, 300);
+      await tab.waitForTimeout(1200);
+      await leave(1);
+      expect(latest()).toMatchObject([{ page: { interacted: true, nav: "load" } }]);
+      expect(views().map((e) => e.page.seq)).toEqual(views().map((_, i) => i)); // None lost, none twice.
     });
 
     it("a page in a frame is reported as embedded", async () => {
@@ -179,3 +266,93 @@ for (const [name, launch] of Object.entries(engines)) {
     });
   });
 }
+
+/** With its window hidden but otherwise complete, unlike `chrome-headless-shell`. */
+const wholeChrome = (options: Parameters<typeof chromium.launch>[0]) => chromium.launch({ ...options, channel: "chromium" }).catch(() => chromium.launch({ ...options, channel: "chrome" }));
+const undriven = await wholeChrome({
+  args: ["--disable-blink-features=AutomationControlled"],
+  ignoreDefaultArgs: ["--enable-automation", "--disable-back-forward-cache"],
+}).catch(() => null);
+
+describe.skipIf(!undriven)("Chrome that does not say that a program drives it", () => {
+  const { events, sink } = collect();
+  let site: Awaited<ReturnType<typeof listen>>;
+  let tab: Page;
+  const views = () => [...new Map(events.filter((e): e is PageEvent => e.kind === "page").map((e) => [e.page.instance, e])).values()];
+  const visit = async (path: string) => {
+    events.length = 0;
+    const context = await undriven!.newContext({ userAgent: `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${undriven!.version().split(".")[0]}.0.0.0 Safari/537.36` });
+    tab = await context.newPage();
+    await tab.goto(site.url + path);
+    await tab.waitForLoadState("load");
+  };
+  const leave = async (count: number) => {
+    await tab.goto("about:blank");
+    await until(() => views().length >= count, 3000);
+    await new Promise((r) => setTimeout(r, 100));
+    await tab.context().close();
+  };
+
+  beforeAll(async () => {
+    const telemetry = agentTelemetry({ siteSecret: SECRET, maxBatchSize: 1, sink });
+    site = await listen(pages(telemetry, () => site.port));
+  });
+  afterAll(async () => {
+    await undriven!.close();
+    site.close();
+  });
+
+  /**
+   * Agents that use somebody's own Chrome arrive like this. No honest sign tells them from the person at the
+   * keyboard, and a dishonest one would accuse people. Do not make this test say `automation`.
+   */
+  it("is a browser with input, and nothing says more. This is the limit", async () => {
+    await visit("/a");
+    expect(await tab.evaluate(() => navigator.webdriver)).toBe(false);
+    await tab.mouse.click(300, 300);
+    await leave(1);
+    expect(labelEvents(events).map((l) => [l.label.label, describeVisitor(l).summary])).toEqual(Array(2).fill(["browser_interactive", "Browser with input"]));
+  });
+
+  it("a page prepared in advance is no view until it is shown", async () => {
+    // Chrome prepares nothing in a tab that Playwright controls, so these open without it and click by themselves.
+    const control = await undriven!.newBrowserCDPSession();
+    const paths = () => views().map((e) => [e.page.path, e.page.nav, e.binding.status]);
+    const isPrepared = () => events.some((e) => e.kind === "request" && e.request.path === "/b" && e.request.purpose === "prerender");
+    for (const [address, expected] of [
+      ["/soon", [["/soon", "load", "ok"]]],
+      ["/soon?open", [["/soon", "load", "ok"], ["/b", "prerender", "ok"]]],
+    ] as const) {
+      events.length = 0;
+      const { targetId } = await control.send("Target.createTarget", { url: site.url + address });
+      await until(() => isPrepared() && views().length >= expected.length, 8000);
+      await new Promise((r) => setTimeout(r, 300));
+      await control.send("Target.closeTarget", { targetId });
+      await new Promise((r) => setTimeout(r, 300));
+      expect(paths(), address).toEqual(expected);
+    }
+  });
+
+  it("a page that is fetched when the mouse is over a link is one view when it is opened", async () => {
+    await visit("/hover");
+    await tab.hover("#b");
+    await until(() => events.some((e) => e.kind === "request" && e.request.purpose === "prefetch"), 5000);
+    await tab.waitForTimeout(200);
+    expect(views().filter((e) => e.page.path === "/b")).toEqual([]);
+    await tab.click("#b");
+    await tab.waitForURL("**/b");
+    await leave(2);
+    expect(views().map((e) => e.page.path)).toEqual(["/hover", "/b"]);
+  });
+
+  it("the back button shows the page once more, from the browser's memory", async () => {
+    await visit("/a");
+    await tab.click("#b");
+    await tab.waitForURL("**/b");
+    await tab.evaluate(() => void setTimeout(() => history.back(), 50));
+    // Playwright loses sight of a page that comes back this way. It reports itself after a second.
+    await until(() => views().length >= 3, 5000);
+    await tab.context().close();
+    expect(views().map((e) => [e.page.path, e.page.nav])).toEqual([["/a", "load"], ["/b", "load"], ["/a", "bfcache"]]);
+  });
+});

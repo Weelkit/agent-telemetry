@@ -3,6 +3,7 @@
 import { canonicalizePath } from "./hygiene";
 import { parsePublicHosts } from "./rfc9421";
 import { redactText } from "./redact";
+import type { VendorMarker } from "./registry";
 import type { PageInfo } from "./schema";
 
 export const MAX_BEACON_BYTES = 4096;
@@ -19,6 +20,7 @@ export interface ParsedPage {
   /** `path` is not yet redacted. */
   page: PageInfo;
   token?: string;
+  marker?: VendorMarker;
 }
 
 /** Returns null unless the payload is one that the current script could have sent. */
@@ -52,10 +54,12 @@ export function parseBeacon(raw: unknown): ParsedPage | null {
   }
   const utmSource = match(o.u, /^[a-z0-9._-]{1,64}$/);
   const aiBrowser = match(o.ah, /^(?:comet|dia|perplexity)$/);
+  const marker = match(o.m, /^(?:googsrc=ai-uk|oppref)$/) as VendorMarker | undefined;
   const token = match(o.t, /^wk2\.[A-Za-z0-9_-]{1,100}$/) ?? (o.t ? "invalid" : undefined);
 
   return {
     ...(token ? { token } : {}),
+    ...(marker ? { marker } : {}),
     page: {
       instance,
       seq: o.q,
@@ -74,6 +78,16 @@ export function parseBeacon(raw: unknown): ParsedPage | null {
   };
 }
 
+const isOwnHost = (name: string, host: string, publicHosts: readonly string[]) => name === host.toLowerCase() || parsePublicHosts(publicHosts).some((h) => h.host === name);
+
+/**
+ * Is this address the site's own? The browser script reports every referrer, because only the server knows all
+ * names of the site. `Origin` is the one that the visitor sees, also behind a proxy that changes `Host`.
+ */
+export function isOwnOrigin(origin: string, headers: Headers, host: string, publicHosts: readonly string[] = []): boolean {
+  return origin === headers.get("origin") || isOwnHost(origin.replace(/^\w+:\/\//, ""), host, publicHosts);
+}
+
 /**
  * Was this posted by a page of this site? Pages cannot change these two headers. A
  * program can leave them out, which gains it nothing: without a good token its events count as unbound.
@@ -84,8 +98,7 @@ export function isSameSitePost(headers: Headers, host: string, publicHosts: read
   const origin = headers.get("origin");
   if (origin === null) return fetchSite === null || fetchSite === "none";
   try {
-    const from = new URL(origin).host;
-    return from === host.toLowerCase() || parsePublicHosts(publicHosts).some((h) => h.host === from);
+    return isOwnHost(new URL(origin).host, host, publicHosts);
   } catch {
     return false;
   }

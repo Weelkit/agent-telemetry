@@ -92,7 +92,7 @@ describe("nobody's browser is called automation", () => {
 });
 
 describe("programs that identify themselves are still found", () => {
-  it.each(["curl/8.14.1", "Wget/1.21.4", "python-requests/2.32.3", "python-httpx/0.27", "Go-http-client/2.0", "node", "undici", "axios/1.7.2", "okhttp/4.12", "Scrapy/2.11", "Java-http-client/21.0.2", "libwww-perl/6.77", "LWP::Simple/6.77", "HTTP-Tiny/0.088"])(
+  it.each(["curl/8.14.1", "Wget/1.21.4", "python-requests/2.32.3", "python-httpx/0.27", "Go-http-client/2.0", "node", "undici", "axios/1.7.2", "okhttp/4.12", "Scrapy/2.11", "Java-http-client/21.0.2", "libwww-perl/6.77", "LWP::Simple/6.77", "HTTP-Tiny/0.088", "reqwest/0.12.9", "Dart/3.5 (dart:io)", "RestSharp/112.1.0.0", "fasthttp", "colly - https://github.com/gocolly/colly/v2", "Symfony HttpClient (Curl)", "trafilatura/2.0.0 (+https://github.com/adbar/trafilatura)", "httpx/0.28.1", "httpx - Open-source project (github.com/projectdiscovery/httpx)", "libcurl-agent/1.0"])(
     "%s",
     async (ua) => {
       expect(await see({ "user-agent": ua, accept: "*/*" })).toMatchObject({ client: { kind: "http_client" }, hint: "automation" });
@@ -117,6 +117,40 @@ describe("programs that identify themselves are still found", () => {
   it("a headless brand in the user agent or in Client Hints", async () => {
     expect((await see({ ...NAV, "user-agent": CHROME.replace("Chrome/", "HeadlessChrome/") })).client.kind).toBe("automated_browser");
     expect((await see({ ...NAV, "user-agent": CHROME, "sec-ch-ua": '"HeadlessChrome";v="143"' })).client.kind).toBe("automated_browser");
+  });
+});
+
+describe("a program that would rather have Markdown than a web page", () => {
+  const AGENT = { "user-agent": "docs-reader/0.4", accept: "text/markdown;q=1.0, text/x-markdown;q=0.9, text/html;q=0.7, */*;q=0.1" };
+
+  it("is a program, although nobody knows its name", async () => {
+    for (const accept of [AGENT.accept, "text/markdown, text/html, */*", "text/markdown", "text/x-markdown, */*;q=0.1"]) {
+      expect(await see({ ...AGENT, accept }), accept).toMatchObject({ client: { kind: "http_client", evidence: ["asks_for_markdown:strong"], ua: "docs-reader/0.4" }, identity: null, hint: "automation" });
+    }
+    // One that is known keeps its name.
+    expect(await see({ ...AGENT, "user-agent": "Claude-User (claude-code/2.1.354; +https://support.anthropic.com/)" })).toMatchObject({ client: { kind: "http_client" }, identity: { name: "Claude Code" }, hint: "ai_user_fetch" });
+  });
+
+  it("is not every program that can read Markdown, too", async () => {
+    for (const accept of ["*/*", "text/html, text/markdown;q=0.5", "text/html,application/xhtml+xml,*/*;q=0.8", "text/plain", "text/markdownish", ""]) {
+      expect((await see({ ...AGENT, accept })).client.kind, accept).toBe("unknown");
+    }
+  });
+
+  it("is not a browser of any kind: a page may ask for its own Markdown with fetch()", async () => {
+    const wrong: string[] = [];
+    for (const row of people) {
+      for (const own of [{}, { referer: "https://shop.example/docs" }] as Array<Record<string, string>>) {
+        const { "sec-fetch-site": _s, "sec-fetch-mode": _m, "sec-fetch-dest": _d, "sec-fetch-user": _u, ...headers } = row.headers;
+        if (accused(await see({ ...headers, accept: AGENT.accept, ...own }, row.plainHttp ? "http" : "https"))) wrong.push(row.id);
+      }
+    }
+    expect(wrong).toEqual([]);
+    const inPage = { "sec-fetch-site": "same-origin", "sec-fetch-mode": "cors", "sec-fetch-dest": "empty" };
+    expect(accused(await see({ "user-agent": CHROME, accept: "text/markdown", ...inPage }))).toBe(false);
+    // An app may give its web view any name.
+    expect(accused(await see({ ...AGENT, "user-agent": "ShopApp/3.2", referer: "https://shop.example/docs" }))).toBe(false);
+    expect(accused(await see({ accept: AGENT.accept }))).toBe(false);
   });
 });
 

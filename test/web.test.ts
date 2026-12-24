@@ -227,6 +227,17 @@ describe("Next.js", () => {
     expect((await run({}, local("/", { ...NAVIGATION, host: "evil.example/x" }))).events[0]!.site).toBe("localhost:3000");
   });
 
+  it("scans and text files are not page views, though the proxy does not see the answer", async () => {
+    const outcome = async (path: string) => {
+      const { events, res } = await run({}, local(path, { "user-agent": "GPTBot/1.2" }));
+      return [events[0]!.request.surface, events[0]!.request.outcome, events[0]!.request.status, res.headers.has("server-timing")];
+    };
+    expect(await outcome("/wp-login.php")).toEqual(["html", "probe", null, false]);
+    expect(await outcome("/ads.txt")).toEqual(["other", "resource", null, false]);
+    expect(await outcome("/docs/llms.txt")).toEqual(["llms_txt", "resource", null, false]);
+    expect(await outcome("/does-not-exist")).toEqual(["html", "page", null, false]);
+  });
+
   it("JSON routes get no token and no page event", async () => {
     const { events, res } = await run({}, local("/api/items", { accept: "application/json", "sec-fetch-dest": "empty", "sec-fetch-mode": "cors" }));
     expect(res.headers.has("server-timing")).toBe(false);

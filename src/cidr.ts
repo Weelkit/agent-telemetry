@@ -1,4 +1,4 @@
-/** IPv4 and IPv6 parsing, range matching and dated vendor address lists. No network calls. */
+/** IPv4 and IPv6 parsing, range matching and dated vendor address lists. Makes no network calls: see `address-lists.ts`. */
 
 export interface ParsedCidr {
   version: 4 | 6;
@@ -267,15 +267,30 @@ export class IpSnapshotMatcher {
   readonly generatedAt: string;
   private readonly feeds = new Map<string, FeedSlot>();
 
-  constructor(snapshot: IpSnapshotData, custom?: Record<string, readonly string[]>) {
+  constructor(snapshot: IpSnapshotData) {
     this.generatedAt = snapshot.generatedAt;
     for (const [id, feed] of Object.entries(snapshot.feeds)) {
       const at = Date.parse(feed.fetchedAt);
       this.feeds.set(id, { cidrs: feed.cidrs, fetchedAtMs: Number.isFinite(at) ? at : 0 });
     }
-    for (const [id, cidrs] of Object.entries(custom ?? {})) {
-      this.feeds.set(id.toLowerCase(), { cidrs });
-    }
+  }
+
+  /** The same with some lists of the operator's own. The others stay shared, so a renewed one is new here as well. */
+  with(custom: Record<string, readonly string[]>): IpSnapshotMatcher {
+    const copy = new IpSnapshotMatcher({ generatedAt: this.generatedAt, feeds: {} });
+    for (const [id, slot] of this.feeds) copy.feeds.set(id, slot);
+    for (const [id, cidrs] of Object.entries(custom)) copy.feeds.set(id.toLowerCase(), { cidrs });
+    return copy;
+  }
+
+  /** Puts a newer copy of a list in place, for everyone who shares it. */
+  renew(feedId: string, cidrs: readonly string[], fetchedAtMs: number): void {
+    const slot = this.feeds.get(feedId);
+    if (slot) Object.assign(slot, { cidrs, fetchedAtMs, ranges: undefined });
+  }
+
+  cidrs(feedId: string): readonly string[] | undefined {
+    return this.feeds.get(feedId)?.cidrs;
   }
 
   /** `no_v6_coverage` keeps a genuine IPv6 crawler from looking like a spoof when the vendor lists only IPv4. */

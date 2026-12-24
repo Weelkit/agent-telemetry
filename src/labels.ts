@@ -20,7 +20,8 @@
  * | 9 | Anything else                                              | `unknown`                  | weak       |
  *
  * A cache may have kept a page for others. So what the server knew about a request (rules 1 to 5) goes to
- * its page event only if both came from the same visitor, and the other way round.
+ * its page event only if both came from the same visitor, and the other way round. A page event can also
+ * name its own sender, which holds wherever the page came from.
  *
  * A false name alone does not make a browser a program, because people change their User-Agent too. So with
  * the headers of a browser, rule 2 gives `unknown` until a page event shows more, and never `strong`.
@@ -30,7 +31,7 @@
  * gets it too.
  */
 
-import type { AgentClass, Binding, PageEvent, RequestEvent, TelemetryEvent } from "./schema";
+import type { AgentClass, Binding, Identity, PageEvent, Referral, RequestEvent, TelemetryEvent } from "./schema";
 
 export type FinalLabel = AgentClass | "mcp_client" | "automation" | "browser_interactive" | "browser_no_input" | "browser_no_page_event" | "unknown";
 
@@ -105,24 +106,25 @@ const OLD_LIST_SEC = 90 * 86_400;
 
 const label = (value: FinalLabel, confidence: Confidence, ...reasons: LabelReason[]): Label => ({ label: value, confidence, reasons });
 
+/** Rules 1 to 3. Null when the name is false. */
+function fromIdentity(identity: Identity, { recheck, replayed }: RequestContext): Label | null {
+  const { method, snapshotAgeSec = 0 } = identity.edgeCheck;
+  const agent = { name: identity.name, ...(identity.operator ? { operator: identity.operator } : {}) };
+  const bySignature = method === "signature";
+  const byList = method === "ip_snapshot";
+  const proven = identity.status === "verified" && !(bySignature && replayed) && !(byList && recheck === "miss");
+  const isOld = byList && snapshotAgeSec > OLD_LIST_SEC;
+  if (proven && !isOld) return { ...label(identity.class, "verified", bySignature ? "signature" : method === "platform" ? "platform" : "address"), agent };
+  if (recheck === "match") return { ...label(identity.class, "verified", "address"), agent };
+  if (proven) return { ...label(identity.class, "strong", "address", "old_list"), agent };
+  if (identity.status === "mismatch" || (recheck === "miss" && identity.status === "claimed")) return null;
+  return { ...label(identity.class, "weak", "claimed_only", ...(bySignature && replayed ? (["signature_replayed"] as const) : [])), agent };
+}
+
 /** Rules 1 to 5: what the request says by itself. */
-function fromRequest(event: RequestEvent, { recheck, replayed }: RequestContext): Label | null {
+function fromRequest(event: RequestEvent, context: RequestContext): Label | null {
   const { identity, client } = event;
-  if (identity) {
-    const { method, snapshotAgeSec = 0 } = identity.edgeCheck;
-    const agent = { name: identity.name, ...(identity.operator ? { operator: identity.operator } : {}) };
-    const bySignature = method === "signature";
-    const byList = method === "ip_snapshot";
-    const proven = identity.status === "verified" && !(bySignature && replayed) && !(byList && recheck === "miss");
-    const isOld = byList && snapshotAgeSec > OLD_LIST_SEC;
-    if (proven && !isOld) return { ...label(identity.class, "verified", bySignature ? "signature" : method === "platform" ? "platform" : "address"), agent };
-    if (recheck === "match") return { ...label(identity.class, "verified", "address"), agent };
-    if (proven) return { ...label(identity.class, "strong", "address", "old_list"), agent };
-    if (identity.status === "mismatch" || (recheck === "miss" && identity.status === "claimed")) {
-      return client.kind === "browser" ? label("unknown", "weak", "spoofed_identity") : label("automation", "strong", "spoofed_identity");
-    }
-    return { ...label(identity.class, "weak", "claimed_only", ...(bySignature && replayed ? (["signature_replayed"] as const) : [])), agent };
-  }
+  if (identity) return fromIdentity(identity, context) ?? (client.kind === "browser" ? label("unknown", "weak", "spoofed_identity") : label("automation", "strong", "spoofed_identity"));
   if (client.kind === "automated_browser") return label("automation", "strong", "declared_automation");
   if (event.request.surface === "mcp" && client.kind !== "browser") return label("mcp_client", "strong", "mcp");
   if (client.kind === "http_client") return label("automation", "strong", "http_library");
@@ -163,6 +165,9 @@ export function labelPage(event: PageEvent, context: PageContext = {}): PageLabe
   const { sameClient: same } = binding;
   const known = !genuine ? null : context.request ? fromRequest(context.request, context) : binding.edgeKind === "automated" ? label("automation", "strong", "declared_automation") : null;
   const disguised = same === true && isDisguised(known);
+  // Who sent this event. A name without proof does not outweigh what is known about the same visitor's request.
+  const sender = event.identity ? fromIdentity(event.identity, {}) : null;
+  if (sender && (sender.confidence !== "weak" || !(known && same === true))) return result(sender);
   if (known && same === true && !disguised) return result(known);
   if (page.automation & (disguised ? IN_PAGE : ~0)) return result(label("automation", "strong", "declared_automation"));
   if (binding.status === "bad") return result(label("unknown", "weak", "bad_token"));
@@ -184,12 +189,74 @@ function fromUse(interacted: boolean, { same, shared, expired, unsure, disguised
   return label(interacted ? "browser_interactive" : "browser_no_input", interacted && doubts.length === 0 ? "strong" : "moderate", interacted ? "input" : "no_input", ...doubts, ...(shared ? (["shared_token"] as const) : []));
 }
 
+// ── In words ────────────────────────────────────────────────────────────────────────────────────
+
+export type VisitorKind = "browser_with_input" | "browser" | "ai_crawler" | "ai_fetcher" | "ai_agent" | "other_bot" | "mcp_client" | "automation" | "unknown";
+
+/** Who a label is about, for a report or a live view. */
+export interface Visitor {
+  kind: VisitorKind;
+  /** What a bot or agent calls itself. */
+  name?: string;
+  /** Its operator, for example `openai`. */
+  vendor?: string;
+  confidence: Confidence;
+  /** The AI product that sent this browser here. */
+  referral?: Referral;
+  /** An AI browser that gives its name, for example `comet`. Most do not. */
+  aiBrowser?: string;
+  /** All of it in one line. */
+  summary: string;
+}
+
+const KINDS: Record<FinalLabel, readonly [VisitorKind, string]> = {
+  browser_interactive: ["browser_with_input", "Browser with input"],
+  browser_no_input: ["browser", "Browser, no input seen"],
+  browser_no_page_event: ["browser", "Browser that never ran the script"],
+  ai_training_crawler: ["ai_crawler", "AI crawler"],
+  ai_search_crawler: ["ai_crawler", "AI crawler"],
+  ai_user_fetch: ["ai_fetcher", "AI fetcher for a user"],
+  ai_agent: ["ai_agent", "AI agent"],
+  search_crawler: ["other_bot", "Other bot"],
+  unfurler: ["other_bot", "Other bot"],
+  monitor: ["other_bot", "Other bot"],
+  feed_reader: ["other_bot", "Other bot"],
+  other_bot: ["other_bot", "Other bot"],
+  mcp_client: ["mcp_client", "MCP client"],
+  automation: ["automation", "Automated browser or program, vendor unknown"],
+  unknown: ["unknown", "Unknown"],
+};
+
+/**
+ * Says who is there, in the words that the evidence allows. "Browser with input" is as far as it goes: an agent
+ * that drives a real browser looks the same as somebody at a keyboard.
+ */
+export function describeVisitor({ label: { label, confidence, agent }, referral, event }: Pick<LabelUpdate, "label" | "referral" | "event">): Visitor {
+  const [kind, words] = KINDS[label];
+  const aiBrowser = kind.startsWith("browser") && event.kind === "page" ? event.page.aiBrowser : undefined;
+  const summary = agent
+    ? `${words}: ${agent.name}${agent.operator ? ` by ${agent.operator}` : ""}, ${confidence === "weak" ? "claimed" : confidence}`
+    : words + (aiBrowser ? ` (calls itself ${aiBrowser})` : "") + (referral ? `, from ${referral.paid ? "an advertisement in " : ""}${referral.source}` : "");
+  return {
+    kind,
+    ...(agent ? { name: agent.name } : {}),
+    ...(agent?.operator ? { vendor: agent.operator } : {}),
+    confidence,
+    ...(referral ? { referral } : {}),
+    ...(aiBrowser ? { aiBrowser } : {}),
+    summary,
+  };
+}
+
 // ── Requests ────────────────────────────────────────────────────────────────────────────────────
 
 interface Use {
   views: number;
   interacted: number;
   automation: number;
+  /** Views that opened the page, and views that loaded it again. */
+  opened: number;
+  again: number;
 }
 /** What the page events of one token add up to. Counts, so that one event costs the same however many came before. */
 interface Tally {
@@ -199,24 +266,50 @@ interface Tally {
   others: Use;
   /** Page loads. One response is one load, unless a cache repeats it. */
   loads: number;
+  /** Names under which the visitor's own page events came, as labels, and how often. */
+  named?: Map<string, number>;
 }
-const newTally = (): Tally => ({ own: { views: 0, interacted: 0, automation: 0 }, unchecked: { views: 0, interacted: 0, automation: 0 }, others: { views: 0, interacted: 0, automation: 0 }, loads: 0 });
+const newUse = (): Use => ({ views: 0, interacted: 0, automation: 0, opened: 0, again: 0 });
+const newTally = (): Tally => ({ own: newUse(), unchecked: newUse(), others: newUse(), loads: 0 });
 
-function weigh(tally: Tally, { page, binding }: PageEvent, by: 1 | -1): void {
+/** Is this how a visit begins? Loading a page again repeats where the visitor came from. */
+const isLanding = ({ nav, embedded }: PageEvent["page"]) => (nav === "load" || nav === "prerender") && !embedded;
+
+function weigh(tally: Tally, { page, binding, identity }: PageEvent, by: 1 | -1): void {
   const use = binding.sameClient === true ? tally.own : binding.sameClient === undefined ? tally.unchecked : tally.others;
   use.views += by;
   if (page.interacted) use.interacted += by;
   if (page.automation & (binding.sameClient ? IN_PAGE : ~0)) use.automation += by;
   if (page.nav !== "spa" && page.nav !== "bfcache") tally.loads += by;
+  if (isLanding(page)) use.opened += by;
+  if (page.nav === "reload" || page.nav === "back_forward") use.again += by;
+  const sender = use === tally.own && identity ? fromIdentity(identity, {}) : null;
+  if (!sender) return;
+  const key = JSON.stringify(sender);
+  const count = ((tally.named ??= new Map()).get(key) ?? 0) + by;
+  if (count > 0) tally.named.set(key, count);
+  else tally.named.delete(key);
+}
+
+const SUREST_FIRST: readonly Confidence[] = ["verified", "strong", "moderate", "weak"];
+
+/** The best proven of the names under which a visitor's own page events came. */
+function bestName({ named }: Tally): Label | undefined {
+  if (!named?.size) return undefined;
+  const names = [...named.keys()].sort().map((text) => JSON.parse(text) as Label);
+  return names.sort((a, b) => SUREST_FIRST.indexOf(a.confidence) - SUREST_FIRST.indexOf(b.confidence))[0];
 }
 
 /** Only a page that carried a token can have a page event that is missed. The script does not run in a PDF. */
 const expectsPageEvent = ({ client, request, tokenId }: RequestEvent) => client.kind === "browser" && request.outcome === "page" && request.surface === "html" && tokenId !== null;
 
-function decideRequest(event: RequestEvent, context: RequestContext, { own, unchecked, others, loads }: Tally): Label {
+function decideRequest(event: RequestEvent, context: RequestContext, tally: Tally): Label {
+  const { own, unchecked, others, loads } = tally;
   const known = fromRequest(event, context);
   const disguised = isDisguised(known);
   if (known && !(disguised && own.views > 0)) return known;
+  const name = bestName(tally);
+  if (name && !(disguised && name.confidence === "weak")) return name;
   const shared = loads > 1;
   const unsure = event.client.kind !== "browser";
   if (own.automation > 0) return label("automation", "strong", "declared_automation");
@@ -228,6 +321,9 @@ function decideRequest(event: RequestEvent, context: RequestContext, { own, unch
   if (context.beaconWorks && expectsPageEvent(event)) return label("browser_no_page_event", "weak", "no_page_event");
   return label("unknown", "weak");
 }
+
+/** A program was not sent by anybody, whoever wrote the link that it opened. */
+const isProgram = (l: Label) => l.agent !== undefined || l.label === "automation" || l.label === "mcp_client";
 
 /** Labels one request. */
 export function labelRequest(event: RequestEvent, context: RequestContext = {}): Label {
@@ -247,6 +343,14 @@ function joinBindings(first: Binding, second: Binding): Binding {
   return sameClient === undefined ? first : { ...first, sameClient };
 }
 
+/** One of two, the same whichever comes first. */
+function pick<T>(a: T | undefined, b: T | undefined, rank: (v: T) => number = () => 0): T | undefined {
+  if (!a || !b) return a ?? b;
+  return compare([rank(a), JSON.stringify(a)], [rank(b), JSON.stringify(b)]) <= 0 ? a : b;
+}
+
+const STATUS_ORDER: ReadonlyArray<Identity["status"]> = ["verified", "claimed", "mismatch"];
+
 /**
  * Joins two snapshots of one page view. Order and repetition do not matter. The script never changes the
  * token of a page, so the binding is the one of the first snapshot with a valid token.
@@ -254,11 +358,15 @@ function joinBindings(first: Binding, second: Binding): Binding {
 export function mergePages(a: PageEvent, b: PageEvent): PageEvent {
   const [first, last] = compare(orderOf(a), orderOf(b)) <= 0 ? [a, b] : [b, a];
   const firstIsBetter = BEST_FIRST.indexOf(first.binding.status) <= BEST_FIRST.indexOf(last.binding.status);
+  const referral = pick(a.referral, b.referral);
+  const identity = pick(a.identity, b.identity, (i) => STATUS_ORDER.indexOf(i.status));
   return {
     ...last,
     // The time of the first snapshot says when the page was opened.
     ts: Date.parse(a.ts) <= Date.parse(b.ts) ? a.ts : b.ts,
     binding: firstIsBetter ? joinBindings(first.binding, last.binding) : joinBindings(last.binding, first.binding),
+    ...(referral ? { referral } : {}),
+    ...(identity ? { identity } : {}),
     page: {
       ...last.page,
       visibleMs: Math.max(a.page.visibleMs, b.page.visibleMs) as PageEvent["page"]["visibleMs"],
@@ -304,10 +412,15 @@ export interface LabelerOptions {
   minBeaconShare?: number;
 }
 
-/** Store updates by `kind` and `id`: a newer one replaces the older one. The client address is never included. */
+/**
+ * Store updates by `kind` and `id`: a newer one replaces the older one. The client address is never included.
+ *
+ * `referral` is the AI product that sent this visitor, from the page event or else from its request. It is left
+ * out for programs, and for a page that is loaded again. To count arrivals, count the updates of kind `page`.
+ */
 export type LabelUpdate =
-  | { kind: "request"; id: string; state: LabelState; label: Label; event: RequestEvent }
-  | { kind: "page"; id: string; state: LabelState; label: PageLabel; event: PageEvent };
+  | { kind: "request"; id: string; state: LabelState; label: Label; referral?: Referral; event: RequestEvent }
+  | { kind: "page"; id: string; state: LabelState; label: PageLabel; referral?: Referral; event: PageEvent };
 
 /** `provisional`: may still get its page event. `revised`: final, and then more became known. */
 export type LabelState = "provisional" | "final" | "revised";
@@ -392,18 +505,25 @@ export function createLabeler(options: LabelerOptions = {}): Labeler {
       const { event } = item;
       const request = requests.get(tokens.get(item.token ?? "")?.request ?? "");
       const context: PageContext = { request: request?.event, recheck: request?.recheck, replayed: request?.replayed, crowded: item.crowded, shared: isShared(item.token) };
-      return { kind: "page", id, state, label: labelPage(event, context), event };
+      const result = labelPage(event, context);
+      // Some sites clean their address before the script runs. The request of the same visitor still had it.
+      const hasOwnRequest = event.binding.status === "ok" && event.binding.sameClient === true && !context.shared && isLanding(event.page);
+      const referral = event.referral ?? (hasOwnRequest ? request?.event.referral : undefined);
+      return { kind: "page", id, state, label: result, ...(referral && !isProgram(result) ? { referral } : {}), event };
     }
     const { event } = item;
     const { ip: _, ...net } = event.net;
     const context: RequestContext = { recheck: item.recheck, replayed: item.replayed, beaconWorks: working.has(event.site) };
-    return { kind: "request", id, state, label: decideRequest(event, context, tokens.get(tokenKey(event.site, event.tokenId) ?? "") ?? newTally()), event: { ...event, net } };
+    const tally = tokens.get(tokenKey(event.site, event.tokenId) ?? "") ?? newTally();
+    const result = decideRequest(event, context, tally);
+    const isRepeat = tally.own.again > 0 && tally.own.opened === 0;
+    return { kind: "request", id, state, label: result, ...(event.referral && !isRepeat && !isProgram(result) ? { referral: event.referral } : {}), event: { ...event, net } };
   }
 
   /** Reports a label if it is new or different from the one reported before. */
   function tell(id: string, item: TrackedRequest | TrackedPage, out: Map<string, LabelUpdate>): void {
     const update = describe(id, item);
-    const now = JSON.stringify([update.label, update.kind === "page" ? update.event.page : 0]);
+    const now = JSON.stringify([update.label, update.referral, update.kind === "page" ? update.event.page : 0]);
     if (now === item.told) return;
     update.state = item.told === undefined ? "final" : "revised";
     item.told = now;

@@ -33,7 +33,7 @@
     ["ClaudeBot", "ai_training_crawler", "Mozilla/5.0 (compatible; ClaudeBot/1.0)", "built"]
   ] },
   { "page": "https://code.claude.com/docs/en/tools-reference", "list": null, "bots": [
-    ["Claude Code", "ai_agent", "Claude-User (claude-code/2.1.354; +https://support.anthropic.com/)", "built"]
+    ["Claude Code", "ai_user_fetch", "Claude-User (claude-code/2.1.354; +https://support.anthropic.com/)", "built"]
   ] },
   { "page": "https://docs.perplexity.ai/guides/bots", "list": "https://www.perplexity.ai/perplexity-user.json", "bots": [
     ["Perplexity-User", "ai_user_fetch", "Mozilla/5.0 (compatible; Perplexity-User/1.0; +https://perplexity.ai/perplexity-user)", "printed"]
@@ -154,8 +154,11 @@
   { "page": "https://www.kernel.sh/docs/bots.md", "list": null, "bots": [
     ["KernelSearchBot", "ai_search_crawler", "KernelSearchBot", "built"]
   ] },
-  { "page": "https://knownagents.com/agents/bytespider", "list": null, "bots": [
-    ["Bytespider", "other_bot", "Mozilla/5.0 (compatible; Bytespider; spider-feedback@bytedance.com) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/70.0.0.0 Safari/537.36", "printed"]
+  { "page": "https://zhanzhang.toutiao.com/docs/intro/26899", "list": null, "bots": [
+    ["Bytespider", "search_crawler", "Mozilla/5.0 (Linux; Android 5.0) AppleWebKit/537.36 (KHTML, like Gecko) Mobile Safari/537.36 (compatible; Bytespider; https://zhanzhang.toutiao.com/)", "printed"]
+  ] },
+  { "page": "https://knownagents.com/agents/tiktokspider", "list": null, "bots": [
+    ["TikTokSpider", "other_bot", "Mozilla/5.0 (Linux; Android 5.0) AppleWebKit/537.36 (KHTML, like Gecko) Mobile Safari/537.36 (compatible; TikTokSpider; ttspider-feedback@tiktok.com)", "printed"]
   ] },
   { "page": "https://allenai.org/crawler", "list": null, "bots": [
     ["AI2Bot", "ai_training_crawler", "Mozilla/5.0 (compatible) AI2Bot (+https://www.allenai.org/crawler)", "printed"]
@@ -166,11 +169,46 @@
   { "page": "https://knownagents.com/agents/grokbot", "list": null, "bots": [
     ["GrokBot", "other_bot", "Mozilla/5.0 (compatible; GrokBot/1.0; +https://x.ai/)", "printed"]
   ] },
+  { "page": "https://raw.githubusercontent.com/keepthebyte/attribution-now/main/data/labs/spacexsi-grok.yaml", "list": null, "bots": [
+    ["Cursor-GrokBot-HTTP", "ai_user_fetch", "Cursor-GrokBot-HTTP/1.0", "collected"],
+    ["GrokBot-LinkPreview", "unfurler", "GrokBot-LinkPreview/1.0", "collected"]
+  ] },
   { "page": "https://knownagents.com/agents/cohere-ai", "list": null, "bots": [
     ["cohere-ai", "other_bot", "Mozilla/5.0 (compatible; cohere-ai; +https://cohere.com/crawler)", "printed"]
   ] },
-  { "page": "https://knownagents.com/agents/manus-user", "list": null, "bots": [
-    ["Manus-User", "other_bot", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36; Manus-User/1.0", "printed"]
+  { "page": "https://manus.im/docs/features/cloud-browser.md", "list": null, "bots": [
+    ["Manus-User", "ai_agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36; Manus-User/1.0", "collected"]
+  ] },
+  { "page": "https://raw.githubusercontent.com/anomalyco/opencode/v2.6.7/packages/core/src/tool/plugin/webfetch.ts", "list": null, "bots": [
+    ["OpenCode-User", "ai_user_fetch", "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; OpenCode-User/1.0; +https://opencode.ai", "printed"]
+  ] },
+  { "page": "https://raw.githubusercontent.com/Aider-AI/aider/main/aider/scrape.py", "list": null, "bots": [
+    ["Aider", "ai_agent", "Mozilla./5.0 (Aider/0.86.1 +https://aider.chat/)", "built"]
+  ] },
+  { "page": "https://raw.githubusercontent.com/QwenLM/qwen-code/main/packages/core/src/tools/web-fetch.ts", "list": null, "bots": [
+    ["Qwen Code", "ai_agent", "QwenCode/0.8.0 (darwin; arm64)", "built"]
+  ] },
+  { "page": "https://raw.githubusercontent.com/cline/cline/main/sdk/packages/core/src/extensions/tools/executors/web-fetch.ts", "list": null, "bots": [
+    ["Cline", "ai_agent", "Mozilla/5.0 (compatible; AgentBot/1.0)", "printed"]
+  ] },
+  { "page": "https://knownagents.com/agents/githubcopilotruntime-webfetch", "list": null, "bots": [
+    ["GitHubCopilotRuntime", "ai_agent", "GitHubCopilotRuntime-WebFetch", "printed"]
+  ] },
+  { "page": "https://knownagents.com/agents/googleagent-urlcontext", "list": null, "bots": [
+    ["GoogleAgent-URLContext", "ai_user_fetch", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko; compatible; GoogleAgent-URLContext) Chrome/158.0.8127.107 Safari/537.36", "printed"]
+  ] },
+  { "page": "https://knownagents.com/agents/kagi-fetcher", "list": null, "bots": [
+    ["kagi-fetcher", "ai_user_fetch", "kagi-fetcher/1.0", "printed"]
+  ] },
+  { "page": "https://knownagents.com/agents/diffbot-user", "list": null, "bots": [
+    ["Diffbot-User", "ai_user_fetch", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36 (compatible; Diffbot-User/1.0; +https://www.diffbot.com)", "printed"]
+  ] },
+  { "page": "https://knownagents.com/agents/diffbot", "list": null, "bots": [
+    ["Diffbot", "other_bot", "Mozilla/5.0 (compatible; Diffbot/1.0; +https://www.diffbot.com)", "printed"]
+  ] },
+  { "page": "https://www.bing.com/webmasters/help/which-crawlers-does-bing-use-8c184ec0", "list": null, "bots": [
+    ["MicrosoftPreview", "unfurler", "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; MicrosoftPreview/2.0; +https://aka.ms/MicrosoftPreview) Chrome/143.0.0.0 Safari/537.36", "printed"],
+    ["BingVideoPreview", "other_bot", "Mozilla/5.0 (Linux; Android 6.0.1; Nexus 5X Build/MMB29P) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Mobile Safari/537.36  (compatible; BingVideoPreview/1.0; +https://aka.ms/microsoftbots)", "printed"]
   ] },
   { "page": "https://kagi.com/bot", "list": null, "bots": [
     ["Kagibot", "search_crawler", "Mozilla/5.0 (compatible; Kagibot/1.0; +https://kagi.com/bot)", "printed"]

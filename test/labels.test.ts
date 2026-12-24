@@ -1,8 +1,8 @@
 /** Final labels. The cases are written to `schema/label-cases.json`, so a backend in any language can run them too. */
 
 import { describe, expect, it } from "vitest";
-import { createLabeler, createSaver, labelEvents, labelRequest, mergePages, type FinalLabel, type LabelerOptions, type LabelUpdate } from "../src/labels";
-import type { RequestEvent, TelemetryEvent } from "../src/schema";
+import { createLabeler, createSaver, describeVisitor, labelEvents, labelRequest, mergePages, type FinalLabel, type LabelerOptions, type LabelUpdate } from "../src/labels";
+import type { Identity, RequestEvent, TelemetryEvent } from "../src/schema";
 import { at, id, page, request, T0, tokenId } from "./helpers/events";
 import { problems } from "./helpers/schema";
 
@@ -12,6 +12,9 @@ const bot = (status: "verified" | "claimed" | "mismatch", method: "none" | "ip_s
 const http = { client: { kind: "http_client", evidence: ["ua_http_library:hard"], browser: undefined }, tokenId: null } as never;
 const signature = (nonce: string) => ({ outcome: "verified", nonce, authority: "shop.example", keyThumbprint: "thumb", expires: T0 / 1000 + 300, sigHash: "h" }) as never;
 
+const fromChatGpt = { source: "chatgpt", via: "referrer" } as const;
+const agent = (status: "verified" | "claimed" | "mismatch", method: "none" | "ip_snapshot" | "signature" | "platform", over = {}) =>
+  ({ name: "ChatGPT agent", operator: "openai", class: "ai_agent", status, verifiable: false, edgeCheck: { method, result: status === "verified" ? "match" : status === "claimed" ? "not_run" : "miss" }, ...over }) as Identity;
 /** Visits of which the first `seen` have a page event. */
 const visits = (asked: number, seen: number) => Array.from({ length: asked }, (_, i) => [request(9000 + i), ...(i < seen ? [page(9000 + i, { page: { interacted: true } })] : [])]).flat();
 /** This site's browser script demonstrably works. */
@@ -73,6 +76,19 @@ const CASES: Case[] = [
   { name: "an error page", events: [page(1, { page: { interacted: true }, binding: { errorPage: true } })], expect: ["browser_interactive strong: input @error_page"] },
   { name: "a single-page app that was entered on an error page", events: [page(1, { binding: { errorPage: true } }), page(2, { page: { nav: "spa", interacted: true, path: "/" }, binding: { tokenId: token1, errorPage: true, samePath: false } })], expect: ["browser_no_input moderate: no_input @error_page", "browser_interactive strong: input @headline"] },
   { name: "a page in a frame", events: [page(1, { page: { embedded: true } })], expect: ["browser_no_input moderate: no_input @embedded"] },
+  { name: "a visitor from ChatGPT", events: [request(1, { referral: fromChatGpt }), page(1, { page: { interacted: true }, referral: fromChatGpt })], expect: ["browser_interactive strong: input < chatgpt", "browser_interactive strong: input @headline < chatgpt"] },
+  { name: "a visitor from an advertisement in ChatGPT, whose request event never came", events: [page(1, { referral: { source: "chatgpt", via: "marker", paid: true } })], expect: ["browser_no_input moderate: no_input @headline < chatgpt paid"] },
+  { name: "a visitor from ChatGPT gets a page that somebody from Claude had put into the cache", events: [request(1, { referral: { source: "claude", via: "referrer" } }), page(1, { page: { interacted: true }, binding: { sameClient: false }, referral: fromChatGpt }), page(2, { page: { interacted: true }, binding: { tokenId: token1, sameClient: false } })], expect: ["unknown weak: client_changed < claude", "browser_interactive moderate: input client_changed shared_token @headline < chatgpt", "browser_interactive moderate: input client_changed shared_token @headline"] },
+  { name: "a site that removes the tag from its address before the script runs", events: [request(1, { referral: { source: "chatgpt", via: "utm" } }), page(1), page(2, { page: { nav: "spa", path: "/b" }, binding: { tokenId: token1, samePath: false } })], expect: ["browser_no_input moderate: no_input < chatgpt", "browser_no_input moderate: no_input @headline < chatgpt", "browser_no_input moderate: no_input @headline"] },
+  { name: "a page from ChatGPT that is loaded again is one arrival", events: [request(1, { referral: fromChatGpt }), page(1, { referral: fromChatGpt }), request(2, { referral: fromChatGpt }), page(2, { page: { nav: "reload" } }), request(3, { referral: fromChatGpt }), page(3, { page: { nav: "back_forward" } })], expect: ["browser_no_input moderate: no_input < chatgpt", "browser_no_input moderate: no_input", "browser_no_input moderate: no_input", "browser_no_input moderate: no_input @headline < chatgpt", "browser_no_input moderate: no_input @headline", "browser_no_input moderate: no_input @headline"] },
+  { name: "a driven browser opens a link from ChatGPT", events: [request(1, { referral: fromChatGpt }), page(1, { page: { automation: 1, interacted: true } })], expect: ["automation strong: declared_automation", "automation strong: declared_automation @headline"] },
+  { name: "Googlebot runs the script of a page that a person had put into the cache", events: [request(1), page(1, { page: { automation: 4 }, binding: { sameClient: false }, net: {}, identity: agent("verified", "ip_snapshot", { name: "Googlebot", operator: "google", class: "search_crawler", verifiable: true }) })], expect: ["unknown weak: client_changed", "search_crawler verified: address @headline"] },
+  { name: "an agent that signs only what its page sends", events: [request(1), page(1, { page: { interacted: true, automation: 4 }, net: {}, identity: agent("verified", "signature") })], expect: ["ai_agent verified: signature", "ai_agent verified: signature @headline"] },
+  { name: "an agent that signs only its request", events: [request(1, { identity: agent("verified", "signature"), net: { visitorKey: undefined } }), page(1, { page: { interacted: true }, binding: { edgeKind: "automated" } })], expect: ["ai_agent verified: signature", "ai_agent verified: signature @headline"] },
+  { name: "an agent that names itself in the page event, on a page nobody made a token for", events: [page(1, { page: { interacted: true, automation: 4 }, net: {}, binding: { status: "absent", tokenId: undefined, edgeKind: undefined, sameClient: undefined, samePath: undefined }, identity: agent("claimed", "none") })], expect: ["ai_agent weak: claimed_only @unbound"] },
+  { name: "a proven request says more than a name in the page event", events: [request(1, { ...(bot("verified", "ip_snapshot", "match") as object), tokenId: token1 }), page(1, { page: { automation: 4 }, net: {}, binding: { edgeKind: "automated" }, identity: agent("claimed", "none") })], expect: ["ai_training_crawler verified: address", "ai_training_crawler verified: address @headline"] },
+  { name: "the same agent, first in a page event that says nothing about it", events: [request(1), page(1), page(1, { page: { seq: 1, interacted: true, automation: 4 }, net: {}, identity: agent("verified", "signature") })], expect: ["ai_agent verified: signature", "ai_agent verified: signature @headline"] },
+  { name: "a false name in the page event of a program", events: [page(1, { page: { automation: 4 }, net: {}, identity: agent("mismatch", "ip_snapshot", { name: "GPTBot", class: "ai_training_crawler", verifiable: true }) })], expect: ["automation strong: declared_automation @headline"] },
   { name: "no page event, and nothing known about the site", events: [request(1)], expect: ["unknown weak: "] },
   { name: "no page event on a site where they arrive", events: [...busySite, request(1)], expect: ["browser_no_page_event weak: no_page_event"] },
   { name: "19 pages are too few to know whether page events arrive", events: [...visits(18, 18), request(1)], expect: ["unknown weak: "] },
@@ -110,7 +126,7 @@ const CASES: Case[] = [
 ];
 
 const isBusy = (u: LabelUpdate) => /9\d{3}$/.test(u.kind === "page" ? u.event.page.instance : u.id);
-const show = (u: LabelUpdate) => `${u.label.label} ${u.label.confidence}: ${u.label.reasons.join(" ")}${u.kind === "page" ? ` @${u.label.series}` : ""}`;
+const show = (u: LabelUpdate) => `${u.label.label} ${u.label.confidence}: ${u.label.reasons.join(" ")}${u.kind === "page" ? ` @${u.label.series}` : ""}${u.referral ? ` < ${u.referral.source}${u.referral.paid ? " paid" : ""}` : ""}`;
 
 describe("the rules", () => {
   it.each(CASES)("$name", ({ options, events, expect: wanted }) => {
@@ -125,7 +141,7 @@ describe("the rules", () => {
       name,
       options,
       events,
-      expect: labelEvents(events, options).map((u) => ({ kind: u.kind, site: u.event.site, id: u.kind === "page" ? u.event.page.instance : u.id, ...u.label })),
+      expect: labelEvents(events, options).map((u) => ({ kind: u.kind, site: u.event.site, id: u.kind === "page" ? u.event.page.instance : u.id, ...u.label, ...(u.referral ? { referral: u.referral } : {}) })),
     }));
     const lines = cases.map((c) => `  { "name": ${JSON.stringify(c.name)},${c.options ? ` "options": ${JSON.stringify(c.options)},` : ""}\n    "events": [\n      ${c.events.map((e) => JSON.stringify(e)).join(",\n      ")}],\n    "expect": [\n      ${c.expect.map((e) => JSON.stringify(e)).join(",\n      ")}] }`);
     await expect(`[\n${lines.join(",\n")}\n]\n`).toMatchFileSnapshot("../schema/label-cases.json");
@@ -197,6 +213,13 @@ describe("one token, many pages", () => {
 
 describe("while events arrive", () => {
   const brief = (updates: LabelUpdate[]) => updates.map((u) => `${u.kind} ${u.state} ${u.label.label}`);
+
+  it("an agent that becomes known after the first snapshot revises the labels, and so does a source", () => {
+    const labeler = createLabeler();
+    const brief = (updates: LabelUpdate[]) => updates.map((u) => `${u.kind} ${u.state} ${show(u)}`).sort();
+    expect(brief(labeler.add([request(1, { referral: fromChatGpt }), page(1)], T0))).toEqual(["page final browser_no_input moderate: no_input @headline < chatgpt", "request final browser_no_input moderate: no_input < chatgpt"]);
+    expect(brief(labeler.add([page(1, { page: { seq: 1, automation: 4 }, net: {}, identity: agent("verified", "signature") })], T0))).toEqual(["page revised ai_agent verified: signature @headline", "request revised ai_agent verified: signature"]);
+  });
 
   it("a request waits for its page event, and later facts revise the label", () => {
     const labeler = createLabeler();
@@ -320,18 +343,20 @@ describe("the order of arrival", () => {
     let seed = 7;
     const random = (n: number) => (seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648) % n;
     const shuffle = <V,>(list: V[]) => list.map((v) => [random(1e6), v] as const).sort((a, b) => a[0] - b[0]).map(([, v]) => v);
-    const brief = (updates: Iterable<LabelUpdate>) => [...updates].map((u) => `${u.kind} ${u.id} ${u.label.label} ${u.label.confidence} ${u.kind === "page" ? u.label.series : ""} ${[...u.label.reasons].sort().join()}`).sort();
+    const brief = (updates: Iterable<LabelUpdate>) => [...updates].map((u) => `${u.kind} ${u.id} ${u.label.label} ${u.label.confidence} ${u.kind === "page" ? u.label.series : ""} ${[...u.label.reasons].sort().join()} ${u.label.agent?.name} ${u.referral?.source}`).sort();
     for (let round = 0; round < 500; round++) {
       const visits = 1 + random(3);
-      const events: TelemetryEvent[] = Array.from({ length: visits }, (_, i) => request(i, { client: { kind: (["browser", "unknown", "http_client"] as const)[random(3)] } }, i));
+      const referral = () => [undefined, fromChatGpt, { source: "claude", via: "utm" } as const][random(3)];
+      const events: TelemetryEvent[] = Array.from({ length: visits }, (_, i) => request(i, { client: { kind: (["browser", "unknown", "http_client"] as const)[random(3)] }, referral: referral() ?? null }, i));
       for (let p = random(8); p > 0; p--) {
         const binding = { tokenId: tokenId(random(visits)), samePath: random(3) > 0, sameClient: [true, false, undefined][random(3)] };
         const [visitorKey, automation] = [`k_${random(4)}`, random(6) ? 0 : 1];
-        const nav = (["load", "spa", "bfcache"] as const)[random(3)];
+        const nav = (["load", "spa", "bfcache", "reload"] as const)[random(4)];
+        const name = () => (random(4) ? undefined : agent((["verified", "claimed", "mismatch"] as const)[random(3)]!, "ip_snapshot", { name: `bot${random(2)}` }));
         for (let seq = random(4); seq >= 0; seq--) {
           // Some page ids come back with another token, address or status.
           const other = random(5) === 0 ? { ...binding, tokenId: tokenId(random(visits)), sameClient: random(2) > 0, status: (["ok", "absent", "bad"] as const)[random(3)] } : binding;
-          events.push(page(100 + p, { page: { seq, nav, interacted: seq > 0, automation }, binding: other, net: { visitorKey: random(6) ? visitorKey : "k_9" } }, 5 + p + seq));
+          events.push(page(100 + p, { page: { seq, nav, interacted: seq > 0, automation }, binding: other, net: { visitorKey: random(6) ? visitorKey : "k_9" }, referral: referral(), identity: name() }, 5 + p + seq));
         }
       }
       const options = { maxPagesPerVisitor: 1 + random(4) };
@@ -374,5 +399,53 @@ describe("saving labels", () => {
       running--;
     });
     await Promise.all([1, 2, 3].map((n) => store(update(n))));
+  });
+});
+
+describe("who a label is about", () => {
+  /** The last page view of these events, or else their last request. */
+  const who = (...events: TelemetryEvent[]) => {
+    const labels = labelEvents(events);
+    return describeVisitor(labels.filter((l) => l.kind === "page").at(-1) ?? labels.at(-1)!);
+  };
+  const used = { page: { interacted: true } };
+
+  it("a browser, whether somebody used it, and which AI product sent it", () => {
+    expect(who(request(1), page(1, used))).toEqual({ kind: "browser_with_input", confidence: "strong", summary: "Browser with input" });
+    expect(who(request(1), page(1))).toEqual({ kind: "browser", confidence: "moderate", summary: "Browser, no input seen" });
+    expect(who(request(1), page(1, { ...used, referral: fromChatGpt }))).toEqual({ kind: "browser_with_input", confidence: "strong", referral: fromChatGpt, summary: "Browser with input, from chatgpt" });
+    expect(who(request(1), page(1, { ...used, referral: { source: "chatgpt", via: "marker", paid: true } })).summary).toBe("Browser with input, from an advertisement in chatgpt");
+    expect(who(request(1), page(1, { page: { interacted: true, aiBrowser: "comet" } }))).toMatchObject({ kind: "browser_with_input", aiBrowser: "comet", summary: "Browser with input (calls itself comet)" });
+    expect(describeVisitor(labelEvents([...busySite, request(1)]).find((l) => l.id === id(1))!)).toMatchObject({ kind: "browser", confidence: "weak" });
+  });
+
+  it("a crawler, a fetcher or an agent, with its vendor and what that rests on", () => {
+    const named = (cls: string, status: "verified" | "claimed", over = {}) => request(1, bot(status, status === "verified" ? "ip_snapshot" : "none", status === "verified" ? "match" : "not_run", { class: cls, ...over }));
+    expect(who(named("ai_training_crawler", "verified"))).toEqual({ kind: "ai_crawler", name: "GPTBot", vendor: "openai", confidence: "verified", summary: "AI crawler: GPTBot by openai, verified" });
+    expect(who(named("ai_search_crawler", "claimed"))).toMatchObject({ kind: "ai_crawler", confidence: "weak", summary: "AI crawler: GPTBot by openai, claimed" });
+    expect(who(named("ai_user_fetch", "verified"))).toMatchObject({ kind: "ai_fetcher", summary: "AI fetcher for a user: GPTBot by openai, verified" });
+    expect(who(named("ai_agent", "verified"))).toMatchObject({ kind: "ai_agent", summary: "AI agent: GPTBot by openai, verified" });
+    for (const cls of ["search_crawler", "unfurler", "monitor", "feed_reader", "other_bot"]) expect(who(named(cls, "claimed")).kind, cls).toBe("other_bot");
+    expect(who(named("other_bot", "claimed", { name: "SomeBot", operator: undefined }))).toEqual({ kind: "other_bot", name: "SomeBot", confidence: "weak", summary: "Other bot: SomeBot, claimed" });
+    // An old list still speaks for them, and "verified" would say too much.
+    expect(who(named("ai_agent", "verified", { edgeCheck: { method: "ip_snapshot", result: "match", snapshotAgeSec: 91 * DAY } })).summary).toBe("AI agent: GPTBot by openai, strong");
+  });
+
+  it("a program without a name, and nobody we can tell", () => {
+    expect(who(request(1), page(1, { page: { automation: 1, interacted: true } }))).toEqual({ kind: "automation", confidence: "strong", summary: "Automated browser or program, vendor unknown" });
+    expect(who(request(1, http))).toMatchObject({ kind: "automation" });
+    expect(who(request(1, { ...(http as object), request: { surface: "mcp", method: "POST", outcome: "resource" } }))).toMatchObject({ kind: "mcp_client", summary: "MCP client" });
+    expect(who(request(1, { client: { kind: "unknown", evidence: [], browser: undefined }, tokenId: null }))).toEqual({ kind: "unknown", confidence: "weak", summary: "Unknown" });
+  });
+
+  it("never says that somebody is human, and answers for every case above", () => {
+    for (const { events } of CASES) {
+      for (const update of labelEvents(events)) {
+        const visitor = describeVisitor(update);
+        expect(visitor.summary).toMatch(/^(?:Browser|AI |Other bot|Automated browser|MCP client|Unknown)/);
+        expect(JSON.stringify(visitor)).not.toMatch(/human|person|people|real user/i);
+        expect(visitor.confidence).toBe(update.label.confidence);
+      }
+    }
   });
 });

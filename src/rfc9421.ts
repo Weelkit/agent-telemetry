@@ -8,7 +8,9 @@
  *   request claims in its `Host` header proves nothing: without this check, a signature an agent made
  *   for another website could be replayed here.
  * - Trust comes from the signer allowlist. Nothing the sender names is ever fetched.
- * - Never throws. The result is `verified`, `invalid` or `unverified`, with a reason.
+ * - Never throws. The result is `verified`, `invalid` or `unverified`, with a reason. `invalid` is an
+ *   accusation, so it needs a broken Web Bot Auth signature, or a check that failed with a current key. What we
+ *   cannot check is `unverified`, and a signature for another purpose is none of our business.
  * - Checks run cheapest first, and nothing is fetched until the host and signer checks have passed.
  */
 
@@ -39,6 +41,7 @@ export interface ParsedSignatureAgent {
   url: string;
 }
 
+const TAG = "web-bot-auth";
 const MAX_SIGNATURE_HEADER_BYTES = 8 * 1024;
 const MAX_SIGNATURES = 4;
 const MAX_COMPONENTS = 32;
@@ -200,11 +203,9 @@ export function matchPublicHost(url: URL, hosts: readonly PublicHost[]): PublicH
   return hosts.find((h) => h.host === requested || h.host === bare) ?? null;
 }
 
-async function verifyEd25519(keys: VerificationKey[], sig: Uint8Array, base: string, nowSec: number): Promise<VerificationKey | null> {
+async function verifyEd25519(keys: VerificationKey[], sig: Uint8Array, base: string): Promise<VerificationKey | null> {
   const data = new TextEncoder().encode(base);
   for (const k of keys) {
-    if (k.nbfSec !== undefined && nowSec < k.nbfSec - MAX_CLOCK_SKEW_SEC) continue;
-    if (k.expSec !== undefined && nowSec > k.expSec + EXPIRY_GRACE_SEC) continue;
     try {
       const key = await crypto.subtle.importKey("jwk", { kty: "OKP", crv: "Ed25519", x: k.x }, { name: "Ed25519" }, false, ["verify"]);
       if (await crypto.subtle.verify({ name: "Ed25519" }, key, sig as BufferSource, data)) return k;
@@ -257,7 +258,8 @@ async function check(rawUrl: string, headers: Headers, opts: WebBotAuthOptions):
   const input = headers.get("signature-input");
   const signature = headers.get("signature");
   const agent = headers.get("signature-agent");
-  if (!input && !signature && !agent) return { present: false };
+  // Payment schemes and social networks sign requests too. Only this makes a signature one of ours.
+  if (!agent && !input?.includes(TAG)) return { present: false };
 
   const size = (input?.length ?? 0) + (signature?.length ?? 0) + (agent?.length ?? 0);
   const agents = size > MAX_SIGNATURE_HEADER_BYTES ? [] : parseSignatureAgents(agent);
@@ -271,8 +273,8 @@ async function check(rawUrl: string, headers: Headers, opts: WebBotAuthOptions):
   if (agents.length === 0) return fail("invalid", "malformed-signature-agent");
   const parsed = parseSignatureInputs(input);
   if (parsed.length === 0) return fail("invalid", "malformed");
-  const tagged = parsed.filter((p) => p.tag === "web-bot-auth");
-  if (tagged.length === 0) return fail("invalid", "missing-tag");
+  const tagged = parsed.filter((p) => p.tag === TAG);
+  if (tagged.length === 0) return fail(parsed.every((p) => p.tag !== undefined) ? "unverified" : "invalid", "missing-tag");
 
   // A proxy or a second party may add its own signature, so one bad entry must not hide a good one.
   let best: WebBotAuthCheckResult | null = null;
@@ -303,13 +305,13 @@ async function checkOne(
 
   // Naming a signer is a claim, whatever becomes of the signature. So it is written down first: an agent
   // whose signature has expired is still an agent, and not a person's browser.
-  const agentComp = p.components.find((c) => c.item.type === "string" && c.item.value === "signature-agent");
-  const agentKey = agentComp?.params.get("key");
-  const agent = agentKey
-    ? agents.find((a) => a.key !== undefined && agentKey.type === "string" && a.key === agentKey.value)
-    : agents.length === 1
-      ? agents[0]
-      : undefined;
+  const agentComps = p.components.filter((c) => c.item.type === "string" && c.item.value === "signature-agent");
+  const covered = agentComps.flatMap((c) => {
+    const key = c.params.get("key");
+    return key ? agents.filter((a) => a.key !== undefined && key.type === "string" && a.key === key.value) : agents;
+  });
+  // The signer's entry has the name of its signature. Where nobody kept to that, it is the one we can check.
+  const agent = covered.find((a) => a.key === p.label) ?? covered.find((a) => findSigner(a.url, opts.signers)) ?? covered[0];
   evidence.signer = clip((agent ?? agents[0]!).url, 200);
 
   // 1. Required parameters.
@@ -321,7 +323,6 @@ async function checkOne(
   if (p.nonce) evidence.nonce = clip(p.nonce, 128);
   // A signature we cannot check is not a wrong one.
   if (p.alg !== undefined && p.alg !== "ed25519") return done("unverified", "algorithm-mismatch");
-  evidence.alg = "ed25519";
   if (p.expires <= p.created || p.expires - p.created > MAX_VALIDITY_WINDOW_SEC) return done("invalid", "invalid-validity-window");
   if (p.created > nowSec + MAX_CLOCK_SKEW_SEC) return done("invalid", "not-yet-valid");
   if (p.expires < nowSec - EXPIRY_GRACE_SEC) return done("invalid", "expired");
@@ -331,11 +332,14 @@ async function checkOne(
   if (names.length > MAX_COMPONENTS) return done("invalid", "too-many-components");
   evidence.coveredComponents = names.map((n) => n.slice(0, 64));
   if (!names.includes("@authority") && !names.includes("@target-uri")) return done("invalid", "authority-not-covered");
-  if (!agentComp) return done("invalid", "signature-agent-not-covered");
+  if (agentComps.length === 0) return done("invalid", "signature-agent-not-covered");
   if (!agent) return done("invalid", "signature-agent-mismatch");
 
   const sigBytes = parseSignatureBytes(signatureHeader, p.label);
-  if (!sigBytes || sigBytes.length !== 64) return done("invalid", "malformed-signature");
+  if (!sigBytes) return done("invalid", "malformed-signature");
+  // Without `alg` the length is all there is to tell, and every other length belongs to another algorithm.
+  if (sigBytes.length !== 64) return p.alg ? done("invalid", "malformed-signature") : done("unverified", "algorithm-mismatch");
+  evidence.alg = "ed25519";
   evidence.sigHash = bytesToBase64Url(new Uint8Array(await crypto.subtle.digest("SHA-256", sigBytes as BufferSource)));
 
   // 3. Was it made for this site? Decided from configuration, before any key is fetched.
@@ -380,7 +384,7 @@ async function checkOne(
   evidence.keyset = found.keyset;
   evidence.keysetFetchedAt = Math.floor(found.fetchedAtMs / 1000);
 
-  const key = await verifyEd25519(found.keys, sigBytes, built.base, nowSec);
+  const key = await verifyEd25519(found.keys, sigBytes, built.base);
   if (!key) return done("invalid", "signature-mismatch", signer);
   evidence.keyThumbprint = key.thumbprint;
   return done("verified", undefined, signer);

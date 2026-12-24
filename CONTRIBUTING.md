@@ -6,7 +6,7 @@ npm test                  # builds, then runs everything
 npm run test:runtimes     # installs the package into real Express, Hono, Workers, Next.js and Astro apps
 ```
 
-Node 22 or later. Chrome is used if it is installed; `npx playwright-core install firefox webkit` adds the other two engines.
+Node 22.18 or later, because scripts load TypeScript directly. Chrome is used if it is installed; `npx playwright-core install firefox webkit` adds the other two engines.
 
 ## Rules for changes
 

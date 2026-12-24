@@ -53,6 +53,8 @@
         "env": { "$ref": "#/$defs/Env" },
         "sdk": { "$ref": "#/$defs/SdkInfo" },
         "page": { "$ref": "#/$defs/PageInfo" },
+        "referral": { "$ref": "#/$defs/Referral", "description": "Set when an AI product sent this visitor here. Only for the first page of a visit, not when it is loaded again, and never for programs." },
+        "identity": { "$ref": "#/$defs/Identity", "description": "Set when whoever sent this event names itself as a bot or agent, or is known to be one. Judged from this event's own request, because the page may have come from a cache that somebody else had filled." },
         "binding": { "$ref": "#/$defs/Binding" },
         "net": { "$ref": "#/$defs/NetInfo" }
       }
@@ -187,7 +189,8 @@
       "required": ["source", "via"],
       "properties": {
         "source": { "type": "string" },
-        "via": { "enum": ["referrer", "utm", "marker"], "description": "`marker` is a parameter the vendor adds itself, such as Google's `googsrc=ai-uk`." }
+        "via": { "enum": ["referrer", "utm", "marker"], "description": "`marker` is a parameter the vendor adds itself, such as Google's `googsrc=ai-uk`." },
+        "paid": { "const": true, "description": "The visitor opened an advertisement." }
       }
     },
     "EdgePlatform": { "enum": ["cloudflare", "vercel", "fastly", "cloudfront", "akamai", "netlify"] },
@@ -261,7 +264,7 @@
         "visibleMs": { "enum": [0, 1000, 3000, 10000, 30000, 60000, 180000, 600000], "description": "Time on screen, rounded down to one of these steps." },
         "scrollPct": { "enum": [0, 25, 50, 75, 100] },
         "interacted": { "type": "boolean", "description": "At least one trusted click, tap, key press or wheel event. Which one is never recorded. `false` proves nothing about a visitor." },
-        "automation": { "type": "integer", "minimum": 0, "maximum": 7, "description": "Bit 0: `navigator.webdriver`. Bit 1: headless brand in the script's User-Agent. Bit 2: the request that delivered this event names a bot, a headless browser or an HTTP library." },
+        "automation": { "type": "integer", "minimum": 0, "maximum": 7, "description": "Bit 0: `navigator.webdriver`. Bit 1: headless brand in the browser. Bit 2: whoever delivered this event names a bot, a headless browser or an HTTP library, or is known to be a bot." },
         "aiBrowser": { "type": "string", "maxLength": 32 },
         "cached": { "const": true, "description": "The browser showed a copy that it had kept itself. The visit token in such a copy is never sent, because it would recognise the visitor like a cookie." }
       }

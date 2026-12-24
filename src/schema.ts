@@ -51,6 +51,10 @@ export interface PageEvent {
   env: Env;
   sdk: SdkInfo;
   page: PageInfo;
+  /** Set when an AI product sent this visitor here. Only for the first page of a visit, not when it is loaded again, and never for programs. */
+  referral?: Referral;
+  /** Set when whoever sent this event names itself as a bot or agent, or is known to be one. Judged from this event's own request, because the page may have come from a cache that somebody else had filled. */
+  identity?: Identity;
   binding: Binding;
   net: NetInfo;
 }
@@ -168,6 +172,8 @@ export interface Referral {
   source: string;
   /** `marker` is a parameter the vendor adds itself, such as Google's `googsrc=ai-uk`. */
   via: "referrer" | "utm" | "marker";
+  /** The visitor opened an advertisement. */
+  paid?: true;
 }
 
 export type EdgePlatform = "cloudflare" | "vercel" | "fastly" | "cloudfront" | "akamai" | "netlify";
@@ -238,7 +244,7 @@ export interface PageInfo {
   scrollPct: 0 | 25 | 50 | 75 | 100;
   /** At least one trusted click, tap, key press or wheel event. Which one is never recorded. `false` proves nothing about a visitor. */
   interacted: boolean;
-  /** Bit 0: `navigator.webdriver`. Bit 1: headless brand in the script's User-Agent. Bit 2: the request that delivered this event names a bot, a headless browser or an HTTP library. */
+  /** Bit 0: `navigator.webdriver`. Bit 1: headless brand in the browser. Bit 2: whoever delivered this event names a bot, a headless browser or an HTTP library, or is known to be a bot. */
   automation: number;
   aiBrowser?: string;
   /** The browser showed a copy that it had kept itself. The visit token in such a copy is never sent, because it would recognise the visitor like a cookie. */

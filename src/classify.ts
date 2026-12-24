@@ -9,7 +9,7 @@
 
 import { isPublicIp, normalizeClientIp, type IpSnapshotMatcher } from "./cidr";
 import { evaluateHygiene, mediaType } from "./hygiene";
-import { resolveIdentity } from "./identity";
+import { resolveIdentity, type IdentityResolution } from "./identity";
 import { canVerifyIdentity } from "./edge";
 import type { SignerKeyStore } from "./keys";
 import { placeOf } from "./options";
@@ -37,9 +37,12 @@ import { userAgentOf } from "./request";
 
 /** Programs that name themselves. Anything not on this list is `unknown`, however odd it looks. */
 const KNOWN_LIBRARY_RE =
-  /^(?:curl\/|java-http-client\/|http-tiny\/|lwp(?:-|::)|wget\/|httpie\/|python-(?:requests|urllib|httpx)|python\/|aiohttp\/|go-http-client|node(?:-fetch)?(?:\/|$)|undici|axios\/|got\/|got \(|java\/|okhttp\/|apache-httpclient|ruby|faraday|guzzlehttp|libwww-perl|powershell|postmanruntime|insomnia|k6\/|hey\/|wrk\/|scrapy\/|deno\/|bun\/)/i;
+  /^(?:curl\/|java-http-client\/|http-tiny\/|lwp(?:-|::)|wget\/|httpie\/|python-(?:requests|urllib|httpx)|python\/|aiohttp\/|go-http-client|node(?:-fetch)?(?:\/|$)|undici|axios\/|got\/|got \(|java\/|okhttp\/|apache-httpclient|ruby|faraday|guzzlehttp|libwww-perl|powershell|postmanruntime|insomnia|k6\/|hey\/|wrk\/|scrapy\/|deno\/|bun\/|reqwest\/|dart\/|restsharp\/|fasthttp|colly\b|symfony httpclient|trafilatura\/|httpx(?:\/| - )|libcurl-agent\/)/i;
 
 const AUTOMATED_BROWSER_UA_RE = /\b(?:HeadlessChrome|PhantomJS|Playwright|Puppeteer)\b/i;
+
+/** Everything that calls itself a browser. Text browsers matter: people who are blind use them. */
+const CALLS_ITSELF_BROWSER_RE = /^(?:Mozilla|Opera|Lynx|w3m|E?Links|edbrowse|URL\/Emacs|Dillo|NetSurf)\b/i;
 
 /** Every browser on iOS runs Apple's engine, so its Chrome or Firefox version says nothing about headers. */
 const IOS_RE = /\b(?:iPhone|iPad|iPod)\b|CriOS|FxiOS|EdgiOS/;
@@ -101,7 +104,7 @@ export function browserOf(ua: string): ClientInfo["browser"] {
  * R4: what kind of program sent this, from headers alone.
  *
  * Automation is reported only when a program says so itself: a headless brand, a library's own name,
- * or the exact header shape of `fetch()` in Node. A missing header is never evidence against anyone.
+ * the exact header shape of `fetch()` in Node, or a wish for Markdown first. A missing header is never evidence against anyone.
  * Old iPhones, text browsers used by blind people, smart TVs and privacy proxies all omit headers
  * that a modern Chrome sends, so whatever does not match a rule is `unknown`.
  *
@@ -125,6 +128,10 @@ export function classifyClientKindFromHeaders(headers: Headers, url: URL): { kin
   if (AUTOMATED_BROWSER_UA_RE.test(ua) || /HeadlessChrome/i.test(get("sec-ch-ua"))) return is("automated_browser", "ua_headless_brand:hard");
   if (!anyFetchMetadata && KNOWN_LIBRARY_RE.test(ua)) return is("http_client", "known_http_client_ua:hard");
   if (mode === "cors" && !dest && !sendsNoDest) return is("http_client", "undici_fetch_headers:strong");
+  // Coding agents ask like this. A page can too, with `fetch()`, but then it is the referrer or a browser sends it.
+  if (!anyFetchMetadata && ua && /^text\/(?:x-)?markdown(?![\w-])/i.test(get("accept")) && !get("referer") && !CALLS_ITSELF_BROWSER_RE.test(ua)) {
+    return is("http_client", "asks_for_markdown:strong");
+  }
 
   if (mode === "navigate" && html) {
     if (dest === "document" || dest === "iframe") {
@@ -149,7 +156,30 @@ export function classifyClientKindFromHeaders(headers: Headers, url: URL): { kin
 /** Does the sender say that it is a program? Looks only at names, so a proxy that removes headers changes nothing. */
 export function namesProgram(headers: Headers): boolean {
   const ua = userAgentOf(headers);
-  return AUTOMATED_BROWSER_UA_RE.test(ua) || /HeadlessChrome/i.test(headers.get("sec-ch-ua") ?? "") || KNOWN_LIBRARY_RE.test(ua) || matchDeclaredBot(ua) !== null;
+  return headers.has("signature-agent") || AUTOMATED_BROWSER_UA_RE.test(ua) || /HeadlessChrome/i.test(headers.get("sec-ch-ua") ?? "") || KNOWN_LIBRARY_RE.test(ua) || matchDeclaredBot(ua) !== null;
+}
+
+/** Who does this request say it is, and was that proven? The same for a page and for what its script posts. */
+export async function identify(
+  input: Pick<ObserveRequestInput, "request" | "platform" | "verifySignatures" | "publicHosts" | "signers" | "waitForKeys" | "fetchKeyDirectory" | "keyStore"> & { snapshotMatcher: IpSnapshotMatcher; nowMs: number },
+): Promise<IdentityResolution> {
+  const { request, nowMs } = input;
+  const platform: TrustedPlatformContext = { ...input.platform, clientIp: normalizeClientIp(input.platform.clientIp) };
+  const signature: WebBotAuthCheckResult =
+    input.verifySignatures === false
+      ? { present: false }
+      : await checkWebBotAuth(request.url, request.headers, {
+          method: request.method,
+          rawTarget: request.rawTarget,
+          nowMs,
+          publicHosts: input.publicHosts,
+          signers: input.signers,
+          waitUntil: platform.waitUntil,
+          waitForKeys: input.waitForKeys,
+          fetchKeyDirectory: input.fetchKeyDirectory,
+          keyStore: input.keyStore,
+        });
+  return resolveIdentity({ signature, platform, declaredBot: matchDeclaredBot(userAgentOf(request.headers)), matcher: input.snapshotMatcher, nowMs });
 }
 
 /** The address is reported, if at all, in `net.ip` under its own rule. A fingerprint is reported only for programs. */
@@ -193,21 +223,7 @@ export async function observeAndExplain(input: ObserveRequestInput): Promise<Exp
 
   // ── R1 to R3: who does it say it is? ─────────────────────────────────────────────────────────
   const matcher = input.snapshotMatcher ?? createSnapshotMatcher();
-  const signature: WebBotAuthCheckResult =
-    input.verifySignatures === false
-      ? { present: false }
-      : await checkWebBotAuth(input.request.url, headers, {
-          method: input.request.method,
-          rawTarget: input.request.rawTarget,
-          nowMs,
-          publicHosts: input.publicHosts,
-          signers: input.signers,
-          waitUntil: platform.waitUntil,
-          waitForKeys: input.waitForKeys,
-          fetchKeyDirectory: input.fetchKeyDirectory,
-          keyStore: input.keyStore,
-        });
-  const who = resolveIdentity({ signature, platform, declaredBot, matcher, nowMs });
+  const who = await identify({ ...input, snapshotMatcher: matcher, nowMs });
   const { identity } = who;
   note("R1", who.platform.summary, who.platform.evidence);
   note("R2", who.signed.summary, who.signed.evidence);
@@ -225,8 +241,9 @@ export async function observeAndExplain(input: ObserveRequestInput): Promise<Exp
   note("R5", scoreEvidence.length > 0 ? "Platform automation signals recorded, label unchanged" : "No platform automation signal", scoreEvidence);
 
   // ── R6: did an AI product send this visitor? ─────────────────────────────────────────────────
-  // A request that names an agent is not a visitor. An uncertain client kind must not hide a referral.
-  const referral = identity ? null : detectAiReferral(headers.get("referer"), url, url.host);
+  // A program is not a visitor, whoever wrote the link that it opens. An uncertain client kind must not hide a referral.
+  const namesItself = identity !== null || kind === "http_client" || kind === "automated_browser";
+  const referral = namesItself ? null : detectAiReferral(headers.get("referer"), url, url.host);
   note("R6", referral ? `AI referral: ${referral.source} (via ${referral.via})` : "No AI referral");
 
   // ── R7: the edge's own guess ─────────────────────────────────────────────────────────────────
@@ -259,7 +276,6 @@ export async function observeAndExplain(input: ObserveRequestInput): Promise<Exp
   }
 
   // A person may be behind anything that does not call itself a program, however odd it looks.
-  const namesItself = identity !== null || kind === "http_client" || kind === "automated_browser";
   const isProgram = namesItself && (kind !== "browser" || identity?.status === "verified");
   const browser = namesItself ? undefined : browserOf(ua);
   const product = namesItself ? undefined : unknownProductOf(ua);

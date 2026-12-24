@@ -20,7 +20,7 @@ const DOCUMENT_DESTS = new Set(["document", "iframe", "frame", "empty"]);
 
 /** Files that a site never links to. Asking for one is a scan, even when a catch-all route answers 200. */
 const SECRET_FILE_RE = /\/\.(?:env|git|svn|hg|aws|ssh|docker|npmrc|htpasswd|htaccess|vscode|idea|ds_store)(?:[./_-]|$)/i;
-/** Common on real sites, so these count as a scan only when the site does not have them. */
+/** Common on real sites, so these count as a scan only when the site does not have them, or when nobody can know yet. */
 const SCANNER_RE = /\.(?:php\d?|aspx?|jspx?|cgi|cfm)$|\/(?:wp-(?:admin|login|content|includes)|cgi-bin|phpmyadmin|actuator|vendor\/phpunit)(?:\/|$)/i;
 
 /** Canonicalizes a request pathname (strips query, collapses duplicate slashes, removes trailing slash except root). */
@@ -161,7 +161,7 @@ export function isMcpRequest(req: { method: string; headers: Headers }, pathname
 export function classifySurface(pathname: string, opts: { contentType?: string; accept?: string | null } = {}): Surface | "static" {
   const path = pathname.toLowerCase();
   if (path === "/robots.txt") return "robots_txt";
-  if (path === "/llms.txt" || path === "/llms-full.txt") return "llms_txt";
+  if (/\/llms(?:-full)?\.txt$/.test(path)) return "llms_txt";
   if (path.startsWith("/.well-known/")) return "well_known";
   if (/\.xml(?:\.gz)?$/.test(path) && path.slice(path.lastIndexOf("/")).includes("sitemap")) return "sitemap";
 
@@ -174,7 +174,7 @@ export function classifySurface(pathname: string, opts: { contentType?: string; 
   if (ext === "md" || ext === "markdown" || ext === "mdx") return "markdown";
   if (STATIC_EXTENSIONS.has(ext)) return "static";
   if (FILE_EXTENSIONS.has(ext)) return "file";
-  if (opts.contentType) return "other";
+  if (opts.contentType || ext === "txt") return "other";
   if (ext === "json" || ext === "ndjson" || /^\/(?:api|graphql|trpc)(?:\/|$)/.test(path)) return "api";
   return prefersMarkdown(opts.accept) ? "markdown" : "html";
 }
@@ -202,7 +202,7 @@ export interface HygieneOptions {
 }
 
 function readPurpose(headers: Headers): RequestInfo["purpose"] {
-  const purpose = `${headers.get("sec-purpose") ?? ""} ${headers.get("purpose") ?? ""} ${headers.get("x-moz") ?? ""}`.toLowerCase();
+  const purpose = ["sec-purpose", "x-sec-purpose", "purpose", "x-moz"].map((name) => headers.get(name) ?? "").join(" ").toLowerCase();
   return purpose.includes("prerender") ? "prerender" : purpose.includes("prefetch") ? "prefetch" : "none";
 }
 
@@ -238,7 +238,7 @@ export function evaluateHygiene(req: { method: string; url: string; headers: Hea
       ? "speculative"
       : dest === "iframe"
         ? "embedded"
-        : SECRET_FILE_RE.test(path) || (status !== null && status >= 400 && SCANNER_RE.test(path))
+        : SECRET_FILE_RE.test(path) || ((status === null || status >= 400) && SCANNER_RE.test(path))
           ? "probe"
           : status !== null && status >= 400
             ? "error"

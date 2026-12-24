@@ -4,7 +4,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createSyncMinter } from "../src/adapters/node";
 import { resetWarnings } from "../src/detached";
 import type { Binding, ObserverOptions } from "../src/index";
-import { computeVisitorKey, createObserver, mintVisitToken, readVisitToken, base64UrlToBytes, bytesToBase64Url } from "./helpers/internal";
+import { computeVisitorKey, cloudflareVerdict, createObserver, DEFAULT_IP_SNAPSHOT, defaultKeyStore, mintVisitToken, readVisitToken, base64UrlToBytes, bytesToBase64Url } from "./helpers/internal";
+import { problems } from "./helpers/schema";
+import { directory, makeKey, sign } from "./helpers/sign";
 import { consoleSink } from "../src/sinks/console";
 import { CHROME_UA, NAVIGATION, SECRET, snapshot } from "./helpers/http";
 
@@ -32,7 +34,7 @@ const post = async (body: string, over: { headers?: Record<string, string>; ip?:
     platform: platform(over.ip),
   });
 
-beforeEach(resetWarnings);
+beforeEach(() => (resetWarnings(), defaultKeyStore.clear()));
 
 describe("visit tokens", () => {
   it("round-trip what the server saw", async () => {
@@ -205,6 +207,112 @@ describe("what a page event proves", () => {
     for (const t of ["wk1.forged", "wk2.forged", 7, {}]) expect((await post(snapshot({ t })))!.binding, String(t)).toEqual({ status: "bad" });
     const { token } = (await load(NAVIGATION))!;
     expect((await post(snapshot({ t: token }), { options: { siteSecret: undefined } }))!.binding).toEqual({ status: "unchecked" });
+  });
+});
+
+describe("where a visit came from", () => {
+  const referral = async (over: Record<string, unknown>, more: Parameters<typeof post>[1] = {}) => (await post(snapshot(over), more))!.referral;
+
+  it.each([
+    ["ChatGPT on the web", { r: "https://chatgpt.com" }, { source: "chatgpt", via: "referrer" }],
+    ["ChatGPT on Android", { r: "android-app://com.openai.chatgpt" }, { source: "chatgpt", via: "referrer" }],
+    ["ChatGPT on an iPhone, which sends no referrer", { u: "chatgpt.com" }, { source: "chatgpt", via: "utm" }],
+    ["Gemini", { r: "https://gemini.google.com" }, { source: "gemini", via: "referrer" }],
+    ["Perplexity", { r: "https://www.perplexity.ai" }, { source: "perplexity", via: "referrer" }],
+    ["Copilot", { r: "https://copilot.microsoft.com" }, { source: "copilot", via: "referrer" }],
+    ["Microsoft 365 Copilot", { r: "https://cr.m365copilotapp.svc.cloud.microsoft" }, { source: "copilot", via: "referrer" }],
+    ["an AI answer of Google in the UK", { r: "https://www.google.com", m: "googsrc=ai-uk" }, { source: "google_ai", via: "marker" }],
+    ["the same in Google's app", { r: "android-app://com.google.android.googlequicksearchbox", m: "googsrc=ai-uk" }, { source: "google_ai", via: "marker" }],
+    ["an advertisement in ChatGPT with the advertiser's own tag", { u: "autumn_sale", m: "oppref" }, { source: "chatgpt", via: "marker", paid: true }],
+    ["the same with a referrer", { r: "https://chatgpt.com", u: "chatgpt.com", m: "oppref" }, { source: "chatgpt", via: "referrer", paid: true }],
+    ["a page opened before it was asked for", { r: "https://chatgpt.com", y: "prerender" }, { source: "chatgpt", via: "referrer" }],
+  ])("%s", async (_name, over, expected) => {
+    expect(await referral(over)).toEqual(expected);
+  });
+
+  it.each([
+    ["nothing known, as in the Claude and Gemini apps", {}],
+    ["a tagged link found with a search engine", { r: "https://www.google.com", u: "chatgpt.com" }],
+    ["a tagged link on the site itself", { r: SHOP, u: "chatgpt.com" }],
+    ["a tagged link on the site's other name", { r: "https://www.shop.example", u: "chatgpt.com" }],
+    ["an ad link that somebody copied into a forum", { r: "https://forum.example", m: "oppref" }],
+    ["any program built on OpenAI's API", { u: "openai" }],
+    ["a page that was loaded again", { r: "https://chatgpt.com", y: "reload" }],
+    ["the back button", { r: "https://chatgpt.com", y: "back_forward" }],
+    ["a page that the browser had kept whole", { r: "https://chatgpt.com", y: "bfcache" }],
+    ["a step inside a single-page app", { r: "https://chatgpt.com", y: "spa" }],
+    ["a frame, where the referrer is the page around it", { r: "https://chatgpt.com", e: 1 }],
+    ["a browser that says webdriver", { r: "https://chatgpt.com", at: 1 }],
+    ["a marker that no script sends", { m: "oppref=secret-click-id" }],
+  ])("not from an AI product: %s", async (_name, over) => {
+    expect((await post(snapshot(over)))!).not.toHaveProperty("referral");
+  });
+
+  it("a program that posts a page event was not sent by anybody", async () => {
+    for (const ua of ["curl/8.14.1", CHROME_UA.replace("Chrome/", "HeadlessChrome/"), "GPTBot/1.3"]) expect(await referral({ r: "https://chatgpt.com" }, { headers: { "user-agent": ua } }), ua).toBeUndefined();
+  });
+
+  it("the site itself is not a referrer, also behind a proxy that changes the Host header", async () => {
+    expect((await post(snapshot({ r: SHOP })))!.page).not.toHaveProperty("referrerOrigin");
+    expect((await post(snapshot({ r: "https://news.example" })))!.page.referrerOrigin).toBe("https://news.example");
+    const url = "http://localhost:3000/_a/e";
+    for (const more of [{ url, headers: { "sec-fetch-site": "same-origin", origin: SHOP } }, { url, options: { publicHosts: ["shop.example"] } }] as Array<Parameters<typeof post>[1]>) {
+      const ev = (await post(snapshot({ r: SHOP, u: "chatgpt.com" }), more))!;
+      expect(ev.page).not.toHaveProperty("referrerOrigin");
+      expect(ev).not.toHaveProperty("referral");
+    }
+  });
+
+  it("a visitor who gets a page from the cache keeps their own referral", async () => {
+    // Somebody else's request filled the cache, so the visitor's own never reached the server.
+    const { token } = (await load({ "user-agent": "curl/8.14.1" }, { ip: "198.51.100.7" }))!;
+    expect(await post(snapshot({ t: token, r: "https://chatgpt.com" }))).toMatchObject({ referral: { source: "chatgpt" }, binding: { status: "ok", sameClient: false } });
+  });
+});
+
+describe("who posts a page event", () => {
+  const FRESH = Date.parse(DEFAULT_IP_SNAPSHOT.generatedAt) + MINUTE;
+  const GOOGLEBOT = "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; Googlebot/2.1; +http://www.google.com/bot.html) Chrome/143.0.0.0 Safari/537.36";
+  const googleIp = DEFAULT_IP_SNAPSHOT.feeds["google-common"]!.cidrs.find((c) => !c.includes(":"))!.split("/")[0]!;
+  const options = { nowMs: () => FRESH, publicHosts: ["shop.example"] };
+
+  it("a crawler that runs the page is named, also when the page came from a cache", async () => {
+    const { token } = (await load(NAVIGATION))!;
+    const ev = (await post(snapshot({ t: token, r: "https://chatgpt.com" }), { headers: { "user-agent": GOOGLEBOT }, ip: googleIp, options }))!;
+    expect(ev).toMatchObject({ identity: { name: "Googlebot", operator: "google", class: "search_crawler", status: "verified", edgeCheck: { method: "ip_snapshot", result: "match" } }, page: { automation: 4 } });
+    expect(ev).not.toHaveProperty("referral");
+    expect(problems(ev)).toEqual([]);
+    // As in request events, somebody who is named gets no pseudonym. The address stays here.
+    expect(ev.net).toEqual({});
+    expect(JSON.stringify(ev)).not.toContain(googleIp);
+    expect((await post(snapshot(), { headers: { "user-agent": GOOGLEBOT }, ip: "198.51.100.7", options }))!.identity?.status).not.toBe("verified");
+  });
+
+  it("an agent that signs what its browser sends is known by its signature, though it looks like Chrome", async () => {
+    const key = await makeKey();
+    const headers = Object.fromEntries(await sign({ key, url: `${SHOP}/_a/e`, method: "POST", nowSec: Math.floor(FRESH / 1000) }));
+    const ev = (await post(snapshot(), { headers, options: { ...options, fetchKeyDirectory: async () => directory([key.jwk]) } }))!;
+    expect(ev).toMatchObject({ identity: { operator: "openai", class: "ai_agent", status: "verified", edgeCheck: { method: "signature" } }, page: { automation: 4 } });
+    expect(problems(ev)).toEqual([]);
+    const off = (await post(snapshot(), { headers, options: { ...options, verifySignatures: false } }))!;
+    expect(off).not.toHaveProperty("identity");
+  });
+
+  it("an agent that a trusted platform has recognised is known by that", async () => {
+    const edge = cloudflareVerdict({ verifiedBotCategory: "AI Assistant", botManagement: { verifiedBot: true } }, IP);
+    const ev = (await observer().observePage({ body: snapshot(), request: { method: "POST", url: `${SHOP}/_a/e`, headers: new Headers({ "user-agent": CHROME_UA }) }, platform: { platform: "cloudflare", clientIp: IP, edge } }))!;
+    expect(ev).toMatchObject({ identity: { status: "verified", class: "ai_user_fetch", edgeCheck: { method: "platform" } }, page: { automation: 4 } });
+  });
+
+  it("a browser is nobody in particular", async () => {
+    const ev = (await post(snapshot()))!;
+    expect(ev).not.toHaveProperty("identity");
+    expect(ev.net.visitorKey).toBeTruthy();
+  });
+
+  it("a page that was asked for by somebody who names an agent has a token that says so", async () => {
+    const { token } = (await load({ ...NAVIGATION, "signature-agent": '"https://agent.example"' }))!;
+    expect((await post(snapshot({ t: token })))!.binding.edgeKind).toBe("automated");
   });
 });
 

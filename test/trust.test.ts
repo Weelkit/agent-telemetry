@@ -182,6 +182,26 @@ describe("Next.js trusts Vercel headers only on Vercel", () => {
     expect(c.identity).toMatchObject({ status: "verified", edgeCheck: { method: "platform" } });
   });
 
+  it.each([
+    // Its name, its group, and what the event says.
+    ["chatgpt-operator", "ai_assistant", { name: "ChatGPT agent", operator: "openai", class: "ai_agent" }],
+    ["gptbot", "ai_crawler", { name: "GPTBot", operator: "openai", class: "ai_training_crawler" }],
+    ["gpt-actions", "ai_assistant", { name: "gpt-actions", class: "ai_user_fetch" }],
+    ["algolia", "search_engine_crawler", { name: "algolia", class: "search_crawler" }],
+    ["marfeel-preview", "preview", { name: "marfeel-preview", class: "unfurler" }],
+    ["grove", "feed_fetcher", { name: "grove", class: "feed_reader" }],
+    ["checkly", "monitor", { name: "Checkly", class: "monitor" }],
+    ["an-agent-of-tomorrow", "agent", { name: "an-agent-of-tomorrow", class: "ai_agent" }],
+    // This group holds browsers for hire and search crawlers too, so it does not say that somebody trains on the page.
+    ["browserbase", "ai_crawler", { name: "browserbase", class: "other_bot" }],
+    ["paypal", "webhook", { name: "paypal", class: "other_bot" }],
+  ])("a bot that Vercel verified keeps its kind: %s in %s", async (name, category, identity) => {
+    vi.stubEnv("VERCEL", "1");
+    const ev = await run({ vercelBotHeaders: "priority_project" }, { "x-vercel-bot-status": "verified", "x-vercel-bot-name": name, "x-vercel-bot-category": category });
+    expect(ev.identity).toMatchObject({ status: "verified", ...identity });
+    expect(ev.hint).toBe(identity.class);
+  });
+
   it("self-hosted with getClientIp verifies from the address the operator vouches for", async () => {
     vi.stubEnv("VERCEL", "");
     const ev = await run({ getClientIp: () => GPTBOT_IP }, { "user-agent": GPTBOT_UA, "x-real-ip": "1.2.3.4" });

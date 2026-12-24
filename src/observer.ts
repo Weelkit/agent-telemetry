@@ -3,23 +3,26 @@
  * Adapters are thin layers over it. Creating one does no work, so it is safe at module scope.
  */
 
+import { addressLists } from "./address-lists";
 import { EventBatcher, type BatcherOptions } from "./batcher";
 import { normalizeClientIp, isPublicIp } from "./cidr";
-import { classifyClientKindFromHeaders, namesProgram, observeAndExplain, sdkInfo } from "./classify";
+import { classifyClientKindFromHeaders, identify, namesProgram, observeAndExplain, sdkInfo } from "./classify";
 import { Courier } from "./delivery";
 import { reportInternalError, runDetached, warnOnce } from "./detached";
 import { resolveEdge } from "./edge-trust";
 import { evaluateHygiene, isDocumentRequest, mediaType, canonicalizePath } from "./hygiene";
 import { placeOf, resolveOptions, type ResolvedOptions } from "./options";
-import { isSameSitePost, parseBeacon } from "./page";
+import { pausingHost } from "./platform";
+import { isOwnOrigin, isSameSitePost, parseBeacon } from "./page";
 import { redactPath, redactText } from "./redact";
-import { createSnapshotMatcher, findBotByName, matchDeclaredBot } from "./registry";
+import { createSnapshotMatcher, findBotByName, findReferral } from "./registry";
 import { weelkitSink } from "./sinks/http";
 import { consoleSink } from "./sinks/console";
 import { computeVisitorKey, generateUuidV7, mintVisitToken, readVisitToken, type TokenFacts, type TokenSubject, type VisitToken } from "./token";
 import type {
   Binding,
   ExplainTrace,
+  Identity,
   McpInfo,
   NetInfo,
   ObserverOptions,
@@ -80,7 +83,7 @@ export interface Observer {
   ): Promise<RequestEvent | null>;
   /** Turns a post from the browser script into an event. Null when it is malformed or from another site. */
   observePage(facts: { body: unknown; request: RequestLike; platform: TrustedPlatformContext }): Promise<PageEvent | null>;
-  /** Hands an event to the sinks. Never throws. With `waitUntil` it is sent now, otherwise in a batch. */
+  /** Hands an event to the sinks. Never throws. With `waitUntil`, or where the host may stop the process, it is sent now, otherwise in a batch. */
   record(event: TelemetryEvent | null, waitUntil?: (p: Promise<unknown>) => void): void;
   /**
    * Runs work after the response, for example `observe` and `record`. An error in it is reported and goes no
@@ -109,7 +112,7 @@ function isVisitorAddress(ip: string | undefined, headers: Headers, platform: Tr
 const OLD_LIST_SEC = 90 * 86_400;
 
 /** Says once per list that it is too old for one of its two uses. */
-function warnAboutOldList(event: RequestEvent): void {
+function warnAboutOldList(event: RequestEvent, wasTried: boolean): void {
   const { identity, client } = event;
   const age = identity?.edgeCheck.snapshotAgeSec;
   if (!identity || age === undefined) return;
@@ -119,6 +122,7 @@ function warnAboutOldList(event: RequestEvent): void {
   warnOnce(
     `old-list:${feed}`,
     `The address list "${feed}" is ${age < 172_800 ? `${Math.round(age / 3600)} hours` : `${Math.round(age / 86_400)} days`} old. ` +
+      (wasTried ? "It could not be renewed from here. " : "") +
       (isTooOldToAccuse ? `It still confirms a genuine ${identity.name}, but it no longer exposes a fake one. ` : "By now some of its addresses may belong to somebody else. ") +
       `Update this package, or pass current ranges as customIpRanges: { "${feed}": [...] }.`,
   );
@@ -137,6 +141,27 @@ export function createObserver(rawOptions: ObserverOptions & BatcherOptions = {}
   const mcpPaths = (opts.mcpPaths ?? ["/mcp"]).map((p) => canonicalizePath(p).toLowerCase());
   const matcher = createSnapshotMatcher(opts.customIpRanges);
   const now = () => opts.nowMs?.() ?? Date.now();
+
+  /** Without it everything seems to work, and most labels stay `unknown` or weak. */
+  function askForSecret(env: TelemetryEvent["env"]): void {
+    if (env !== "production" || !opts.hasNoSecret || opts.beacon === false) return;
+    warnOnce(
+      "no-secret",
+      "WEELKIT_SITE_SECRET is not set, so page views cannot be tied to requests: they count as unbound, with weak labels, and there is no visitorKey. " +
+        "Create a secret with: openssl rand -hex 32",
+    );
+  }
+
+  const mayRefresh = opts.refreshAddressLists !== false;
+
+  /** The operator may have added the address since our copy was made. True while a newer copy is on its way. */
+  function isRenewingList(identity: Identity | null, platform: TrustedPlatformContext): boolean {
+    const check = identity?.edgeCheck;
+    // Without an age the list is the site's own.
+    if (!mayRefresh || check?.method !== "ip_snapshot" || check.result === "match" || check.snapshotAgeSec === undefined) return false;
+    const feedId = findBotByName(identity!.name)?.feedId;
+    return feedId !== undefined && addressLists.refresh(feedId, now(), platform.waitUntil);
+  }
 
   const sinks: TelemetrySink[] = opts.sink
     ? [opts.sink].flat() as TelemetrySink[]
@@ -174,7 +199,7 @@ export function createObserver(rawOptions: ObserverOptions & BatcherOptions = {}
     if (!what.track || what.surface !== "html") return null;
     const userAgent = userAgentOf(request.headers);
     const { kind } = classifyClientKindFromHeaders(request.headers, url);
-    const automated = kind === "http_client" || kind === "automated_browser" || matchDeclaredBot(userAgent) !== null;
+    const automated = kind === "http_client" || kind === "automated_browser" || namesProgram(request.headers);
     const facts: TokenFacts = {
       edgeKind: automated ? "automated" : kind === "browser" ? "browser" : "unknown",
       speculative: what.purpose !== "none",
@@ -228,6 +253,7 @@ export function createObserver(rawOptions: ObserverOptions & BatcherOptions = {}
         nowMs: now(),
       });
       if (!event) return null;
+      askForSecret(event.env);
       if (event.signature?.reason === "public-hosts-not-configured") {
         warnOnce(
           "public-hosts",
@@ -235,7 +261,7 @@ export function createObserver(rawOptions: ObserverOptions & BatcherOptions = {}
             'Set publicHosts: ["your-domain.example"] or WEELKIT_PUBLIC_HOSTS.',
         );
       }
-      warnAboutOldList(event);
+      if (!isRenewingList(event.identity, platform)) warnAboutOldList(event, mayRefresh);
       const ip = normalizeClientIp(platform.clientIp);
       const viaProxy = request.headers.has("x-forwarded-for") || event.identity !== null;
       if ((platform.platform === "node" || platform.platform === "hono") && event.env === "production" && ip && !isPublicIp(ip) && viaProxy) {
@@ -268,18 +294,38 @@ export function createObserver(rawOptions: ObserverOptions & BatcherOptions = {}
       const userAgent = userAgentOf(request.headers);
       const clientIp = normalizeClientIp(platform.clientIp);
       const { site, env } = placeOf(url.host, clientIp, opts);
-      // The page itself may have come from a cache, or with another User-Agent than this post.
-      if (namesProgram(request.headers)) parsed.page.automation |= 4;
+      askForSecret(env);
+      const { page } = parsed;
+      // The page itself may have come from a cache, or with other headers than this post.
+      const { identity } = await identify({
+        request,
+        platform,
+        verifySignatures: opts.verifySignatures,
+        publicHosts: opts.publicHosts,
+        signers: opts.signers,
+        fetchKeyDirectory: opts.fetchKeyDirectory,
+        waitForKeys: true,
+        snapshotMatcher: matcher,
+        nowMs,
+      });
+      if (identity || namesProgram(request.headers)) page.automation |= 4;
+      isRenewingList(identity, platform);
+
+      const isFromHere = page.referrerOrigin !== undefined && isOwnOrigin(page.referrerOrigin, request.headers, url.host, opts.publicHosts);
+      if (isFromHere) delete page.referrerOrigin;
+      // Loading a page again repeats its referrer, and in a frame that is the page around it. A program is not a visitor.
+      const isLanding = (page.nav === "load" || page.nav === "prerender") && !page.embedded && !page.automation && !isFromHere;
+      const referral = isLanding ? findReferral({ referrer: page.referrerOrigin, utmSource: page.utmSource, marker: parsed.marker }, url.host) : null;
 
       const binding: Binding = !parsed.token
         ? { status: "absent" }
         : !opts.siteSecret
           ? { status: "unchecked" }
-          : await readVisitToken([opts.siteSecret, ...(opts.previousSiteSecrets ?? [])], parsed.token, { host: url.host, path: parsed.page.path, clientIp, userAgent }, nowMs, isVisitorAddress(clientIp, request.headers, platform));
+          : await readVisitToken([opts.siteSecret, ...(opts.previousSiteSecrets ?? [])], parsed.token, { host: url.host, path: page.path, clientIp, userAgent }, nowMs, isVisitorAddress(clientIp, request.headers, platform));
       const net: NetInfo = {};
       if (platform.country) net.country = platform.country.toUpperCase().slice(0, 8);
       if (typeof platform.asn === "number") net.asn = platform.asn;
-      if (clientIp && opts.siteSecret) net.visitorKey = await computeVisitorKey(opts.siteSecret, nowMs, clientIp, userAgent, site);
+      if (clientIp && opts.siteSecret && !identity) net.visitorKey = await computeVisitorKey(opts.siteSecret, nowMs, clientIp, userAgent, site);
 
       return {
         v: 3,
@@ -289,7 +335,9 @@ export function createObserver(rawOptions: ObserverOptions & BatcherOptions = {}
         site,
         env,
         sdk: sdkInfo(matcher),
-        page: { ...parsed.page, path: redactPath(parsed.page.path, opts.redactPath) },
+        page: { ...page, path: redactPath(page.path, opts.redactPath) },
+        ...(referral ? { referral } : {}),
+        ...(identity ? { identity } : {}),
         binding,
         net,
       };
@@ -309,7 +357,18 @@ export function createObserver(rawOptions: ObserverOptions & BatcherOptions = {}
           for (const courier of couriers) waitUntil(courier.send([event]));
         } else {
           batchers ??= sinks.map((sink) => new EventBatcher(sink, rawOptions));
-          for (const batcher of batchers) batcher.add(event);
+          const host = batchers.length > 0 ? pausingHost() : undefined;
+          for (const batcher of batchers) {
+            batcher.add(event);
+            if (host) void batcher.flush(); // The timer might never run.
+          }
+          if (host) {
+            warnOnce(
+              "pausing-host",
+              `${host} may stop this process as soon as a response is out, and events on their way are lost then. Each one is sent at once. ` +
+                (host === "Cloud Run" ? "To lose none, choose instance-based billing, which keeps the CPU on, or await flush() before the request ends." : "To lose none, await flush() before the function returns."),
+            );
+          }
         }
       } catch (err) {
         reportInternalError(err);

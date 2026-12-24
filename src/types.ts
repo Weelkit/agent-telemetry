@@ -104,6 +104,11 @@ export interface ObserverOptions {
   signers?: readonly SignerEntry[];
   /** Address ranges per feed id. They replace the bundled list of the same name. */
   customIpRanges?: Record<string, string[]>;
+  /**
+   * When a bot's address is not on its operator's list and our copy is more than a day old, fetch that public list
+   * again, at most once a day. Default true. The request goes to the operator and says nothing about the visitor.
+   */
+  refreshAddressLists?: boolean;
   /** Fetches a signer's key directory, for example through a cache of your own. */
   fetchKeyDirectory?: (url: string) => Promise<Response>;
   /** Clock, for tests. */

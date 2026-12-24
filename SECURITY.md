@@ -31,9 +31,18 @@ Whether text is random is a guess. Measured with random tokens of each kind, thi
 
 **Not found:** shorter codes, short numbers, names of people, and secrets that look like words. Use `redactPath` for paths of your own that carry them. Queries are never recorded, except for the value of `utm_source` when it is a plain name. The same rules apply to User-Agents, MCP tool names and `utm_source`.
 
+## What leaves your server
+
+Events go to the sinks that you choose. Apart from that the SDK opens connections of its own only for two kinds of public files, without following redirects, with a time limit and a size limit:
+
+- **Keys of signing agents**, from the address that the registry or your `signers` name. `verifySignatures: false` turns this off.
+- **Address lists of bot operators**, from the addresses in the registry, at most once a day per list and process. `refreshAddressLists: false` turns this off. A new copy is used only if it passes the same checks as one that goes into the package.
+
+No request can choose these addresses, and nothing about a visitor is sent.
+
 ## Known limits, by design
 
-- **A perfect copy of a browser** that also posts page events looks like a browser. Nothing short of a challenge stops that.
+- **A perfect copy of a browser** that also posts page events looks like a browser. Nothing short of a challenge stops that. An agent that works in somebody's own browser is no copy at all, so it looks the same.
 - **`X-Forwarded-For`** is believed as far as `trustProxy` says. If the server can be reached around your proxy, the sender chooses its address. `npx @weelkit/agent-telemetry doctor <url>` checks this.
 - **Behind a CDN**, `edge` believes the CDN's headers once the request has proven that it came through it. The proof says nothing about each header. Cloudflare always sets `cf-connecting-ip` itself. It sets `cf-ipcountry` only while "IP Geolocation" is on, and CloudFront sets `CloudFront-Viewer-*` only if your origin request policy adds them. Otherwise a copy sent by a client may get through.
 - **`edge.botHeaders`** believes `cf-verified-bot`. Turn it on only while the managed transform "Add bot protection headers" is on. Cloudflare does not document what happens to a client's copy when it is off.

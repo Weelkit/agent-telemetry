@@ -2,6 +2,31 @@
 
 This project follows [Semantic Versioning](https://semver.org). Before 1.0, a minor version may break the API. The event format has its own version, `v`, now 3.
 
+## 0.2.0
+
+**Who is there, and from where**
+
+- Page events and labels have a `referral`: the AI product whose link was opened, from the referrer, the vendor's own marker (Google's AI answers in the UK, advertisements in ChatGPT with `paid: true`) or `utm_source`. It works for cached pages and static sites, too. A page of the site itself, a reload, a program and a tagged link found elsewhere give none.
+- `describeVisitor()` in `/labels` says in one line who a label is about.
+- Page events have an `identity` when their own sender names itself, signs or was recognised by the platform. So a crawler that runs a cached page is named and is not a browser visit.
+- The browser script reports after one second on screen and at the first input, not only when the page is left. A receiver has to keep the newest snapshot of each `page.instance`, as before.
+
+**Fewer wrong answers**
+
+- A signature is `invalid` only if a current key says so or its form is wrong. A key that ran out in our copy is fetched again first, and a signature of another scheme is ignored.
+- New signers: Exa, Parallel, You.com and Jina Reader. New bots and corrected classes in the registry. `Claude-User` is `ai_user_fetch` also when Claude Code sends it, and Bytespider is a search crawler.
+- Address lists are renewed in the background when an address is missing from a copy that is over a day old. `refreshAddressLists: false` turns that off.
+- More HTTP libraries are recognised, and programs that ask for Markdown first. A mail address in a User-Agent is no bot.
+- A bot that a platform has verified has the name from the registry, for example `Googlebot` and not `googlebot`.
+- `llms.txt` in any folder and other text files are resources. Next.js: addresses that only scanners ask for are `probe`.
+
+**Setup**
+
+- One warning in production without `WEELKIT_SITE_SECRET`.
+- On AWS Lambda, Netlify Functions and Cloud Run each event is sent at once, and a warning explains when to call `flush()`.
+
+The event format stays at version 3. New optional fields: `referral` and `identity` on page events, and `referral.paid`.
+
 ## 0.1.0
 
 First public release.

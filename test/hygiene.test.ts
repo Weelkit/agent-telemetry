@@ -19,6 +19,9 @@ describe("the response says what it is", () => {
     ["/updates", "application/rss+xml", "feed", "resource"],
     ["/robots.txt", "text/plain", "robots_txt", "resource"],
     ["/llms.txt", "text/markdown", "llms_txt", "resource"],
+    ["/docs/llms.txt", "text/plain", "llms_txt", "resource"],
+    ["/docs/v2/llms-full.txt", "text/markdown", "llms_txt", "resource"],
+    ["/docs/about-llms.txt", "text/plain", "other", "resource"],
     ["/sitemap-posts.xml", "application/xml", "sitemap", "resource"],
     ["/sitemap.xml.gz", "application/gzip", "sitemap", "resource"],
   ])("%s as %s is %s", async (path, type, surface, outcome) => {
@@ -42,6 +45,7 @@ describe("only a page can be a view", () => {
     ["an error", { status: 404 }, "error"],
     ["a frame", { headers: { ...NAVIGATION, "sec-fetch-dest": "iframe" } }, "embedded"],
     ["a prefetch", { headers: { ...NAVIGATION, "sec-purpose": "prefetch" } }, "speculative"],
+    ["a prefetch under its newer name", { headers: { ...NAVIGATION, "x-sec-purpose": "prefetch" } }, "speculative"],
     ["a prerender", { headers: { ...NAVIGATION, "sec-purpose": "prefetch;prerender" } }, "speculative"],
   ])("%s is not waiting for a person", async (_name, o, outcome) => {
     const ev = (await see("/pricing", o))!;
@@ -59,6 +63,16 @@ describe("only a page can be a view", () => {
   it("PHP pages are scans only on sites that do not have them", async () => {
     expect((await see("/wp-login.php", { status: 404 }))!.request.outcome).toBe("probe");
     expect((await see("/index.php"))!.request.outcome).toBe("page");
+  });
+
+  it("before the answer is known, an address that only scanners ask for is a scan, and a text file is a file", async () => {
+    const before = async (path: string, headers = GPTBOT) => (await see(path, { status: null, type: null, headers }))!.request;
+    for (const path of ["/wp-login.php", "/blog/wp-admin/setup", "/phpmyadmin", "/cgi-bin/test", "/default.aspx"]) expect(await before(path), path).toMatchObject({ outcome: "probe", status: null });
+    for (const path of ["/ads.txt", "/security.txt", "/humans.txt"]) expect(await before(path), path).toMatchObject({ surface: "other", outcome: "resource", status: null });
+    expect(await before("/docs/llms.txt")).toMatchObject({ surface: "llms_txt", outcome: "resource" });
+    // Nobody can know yet that this page does not exist, so the status stays open.
+    expect(await before("/does-not-exist")).toMatchObject({ surface: "html", outcome: "page", status: null });
+    expect((await see("/blog/ads.txt-explained", { status: null, type: null }))!.request.outcome).toBe("page");
   });
 });
 

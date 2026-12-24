@@ -3,8 +3,10 @@
  * whether anybody used it. No cookies, storage, coordinates, fingerprinting or DOM text, and never which
  * input device was used, because that would reveal assistive technology.
  *
- * It sends a cumulative snapshot whenever the page is hidden. Each one repeats the same page id with a
- * higher sequence number, so a receiver keeps the maximum and a lost request costs nothing.
+ * It sends a cumulative snapshot after one second on screen, at the first input, and whenever the page is
+ * hidden. So a view is known while it lasts, and also where a browser says nothing when a tab is closed.
+ * Each snapshot repeats the same page id with a higher sequence number: a receiver keeps the newest, counts
+ * pages and not snapshots, and a lost request costs little.
  *
  * A view is a page that was loaded, brought back by the back button, or opened inside a single-page app
  * under a new path. A new query or `#hash` alone is not.
@@ -38,17 +40,19 @@ export interface BeaconPayload {
   t?: string;
   /** 1 when the browser showed its own copy of the page. Then there is no `t`. */
   c?: 1;
-  /** Referring origin, when it is another site. */
+  /** Referring origin: a site, this one included, or an Android app. */
   r?: string;
   /** `utm_source`, when it looks like a source name. */
   u?: string;
+  /** Which vendor's own parameter the address has. Never its value. */
+  m?: string;
   /** 1 inside a frame. */
   e?: 1;
   /** AI browser that names itself in Client Hints. */
   ah?: string;
 }
 
-type Nav = Navigator & { userAgentData?: { brands?: Array<{ brand: string }> } };
+type Nav = Navigator & { userAgentData?: unknown };
 type NavEntry = PerformanceNavigationTiming & { activationStart?: number; serverTiming?: ReadonlyArray<{ name: string; description: string }> };
 
 export function initAgentBeacon(opts: BeaconOptions = {}): () => void {
@@ -61,12 +65,13 @@ export function initAgentBeacon(opts: BeaconOptions = {}): () => void {
   const perf = performance;
   const nav = navigator as Nav;
   const endpoint = opts.endpoint || "/_a/e";
-  const at = (nav.webdriver ? 1 : 0) | (/HeadlessChrome/.test(nav.userAgent) ? 2 : 0);
+  let at = nav.webdriver ? 1 : 0;
 
   let token: string | undefined;
   let cached: 1 | undefined;
   let aiBrowser: string | undefined;
-  let ref: string | undefined;
+  // By pattern, because `new URL("android-app://com.openai.chatgpt").origin` is the text "null".
+  let ref = /^[\w-]+:\/\/[^/]+/.exec(d.referrer)?.[0];
   let how = "load";
 
   try {
@@ -80,13 +85,15 @@ export function initAgentBeacon(opts: BeaconOptions = {}): () => void {
         cached = 1;
       }
     }
-    aiBrowser = nav.userAgentData?.brands?.map((b) => /\b(comet|dia|perplexity)\b/i.exec(b.brand)?.[0].toLowerCase()).find(Boolean);
-    const origin = d.referrer && new URL(d.referrer).origin;
-    if (origin && origin !== loc.origin) ref = origin;
+    // Changing the User-Agent leaves the brands as they are.
+    const brands = JSON.stringify(nav.userAgentData);
+    if (/HeadlessChrome/.test(nav.userAgent + brands)) at |= 2;
+    aiBrowser = /\b(comet|dia|perplexity)\b/i.exec(brands)?.[0].toLowerCase();
   } catch {}
 
   // A plain name only. This is where people paste email addresses by mistake.
-  let utm = /[?&]utm_source=([\w.-]{1,64})(?![^&#])/i.exec(loc.search)?.[1]!.toLowerCase();
+  let utm = /[?&]utm_source=([\w.-]{1,64})(?![^&#?])/i.exec(loc.search)?.[1]!.toLowerCase();
+  let marker = /[?&](googsrc=ai-uk\b|oppref(?==[^&]))/.exec(loc.search)?.[1];
   let path!: string;
   let id!: string;
   let seq!: number;
@@ -97,9 +104,10 @@ export function initAgentBeacon(opts: BeaconOptions = {}): () => void {
   let live!: 0 | 1;
 
   const visible = () => d.visibilityState === "visible";
+  const time = () => shown + (shownAt < 0 ? 0 : perf.now() - shownAt);
   const start = () => {
     path = loc.pathname;
-    id = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(9)))).replace(/\W/g, "_");
+    id = crypto.getRandomValues(new Uint32Array(3)).join("");
     seq = shown = depth = live = 0;
     last = "";
     shownAt = visible() ? perf.now() : -1;
@@ -107,22 +115,23 @@ export function initAgentBeacon(opts: BeaconOptions = {}): () => void {
 
   const send = () => {
     if (d.prerendering) return;
-    const ms = shown + (shownAt < 0 ? 0 : perf.now() - shownAt);
-    const height = d.documentElement.scrollHeight - innerHeight;
-    const pct = height > 0 ? ((depth + 2) / height) * 100 : 0;
+    const ms = time();
+    // Asked only after scrolling: it can make the browser compute the layout, and the first input must not wait.
+    const height = depth && d.documentElement.scrollHeight - innerHeight;
     const body: Omit<BeaconPayload, "q"> = {
       v: 2,
       n: id,
       p: path,
       y: how,
       vis: [6e5, 18e4, 6e4, 3e4, 1e4, 3e3, 1e3, 0].find((b) => ms >= b)!,
-      sd: depth && (pct >= 100 ? 100 : Math.floor(pct / 25) * 25),
+      sd: height > 0 ? Math.min(4, Math.floor(((depth + 2) / height) * 4)) * 25 : 0,
       li: live,
       at,
       t: token,
       c: cached,
       r: ref,
       u: utm,
+      m: marker,
       e: w.top === w ? undefined : 1,
       ah: aiBrowser,
     };
@@ -141,7 +150,7 @@ export function initAgentBeacon(opts: BeaconOptions = {}): () => void {
 
   const restart = (reason: string) => {
     how = reason;
-    ref = utm = undefined;
+    ref = utm = marker = undefined;
     start();
   };
   const step = () => {
@@ -163,7 +172,10 @@ export function initAgentBeacon(opts: BeaconOptions = {}): () => void {
   // when a program runs a script in the page.
   for (const type of ["pointerdown", "touchstart", "keydown", "wheel", "click"]) {
     on(w, type, (e: Event) => {
-      if (e.isTrusted) live = 1;
+      if (e.isTrusted && !live) {
+        live = 1;
+        send();
+      }
     });
   }
   on(w, "scroll", () => {
@@ -172,7 +184,7 @@ export function initAgentBeacon(opts: BeaconOptions = {}): () => void {
   on(d, "visibilitychange", () => {
     if (visible()) shownAt = perf.now();
     else {
-      if (shownAt >= 0) shown += perf.now() - shownAt;
+      shown = time();
       shownAt = -1;
       send();
     }
@@ -200,10 +212,10 @@ export function initAgentBeacon(opts: BeaconOptions = {}): () => void {
     }
   }
 
-  // With many service workers, Chrome drops what a page sends while it is being left. So send changes at once.
   const timer = setInterval(() => {
     try {
-      if (nav.serviceWorker.controller) send();
+      // With many service workers, Chrome drops what a page sends while it is being left. So send all changes at once.
+      if ((!seq && time() >= 1e3) || nav.serviceWorker.controller) send();
     } catch {} // No service workers here.
   }, 1000);
   undo.push(() => clearInterval(timer));

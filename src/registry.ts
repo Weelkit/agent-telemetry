@@ -62,13 +62,13 @@ export interface SignerEntry {
   kidMode: "thumbprint" | "label" | "absent";
   /** The signer hosts browsers for many customers: a signature proves the platform, not who is behind it. */
   platformSigner?: boolean;
+  /** What platforms call this agent when they verified it. */
+  platformNames?: string[];
   evidenceUrl?: string;
   checkedAt?: string;
 }
 
-interface CompiledBotRule extends BotRegistryEntry {
-  regex: RegExp;
-}
+export type KnownBot = Pick<BotRegistryEntry, "name" | "operator" | "actor" | "feedId" | "rdnsSuffixes">;
 
 export const REGISTRY_VERSION: string = registryJson.version;
 
@@ -78,23 +78,23 @@ export const SIGNER_ALLOWLIST: readonly SignerEntry[] = registryJson.signers as 
 export const AI_REFERRER_HOSTS: ReadonlyMap<string, string> = new Map(Object.entries(registryJson.aiReferrerHosts));
 const AI_REFERRER_APPS: ReadonlyMap<string, string> = new Map(Object.entries(registryJson.aiReferrerApps));
 export const AI_UTM_TOKENS: ReadonlyMap<string, string> = new Map(Object.entries(registryJson.aiUtmTokens));
-const CLOUDFLARE_CATEGORIES: ReadonlyMap<string, BotActor> = new Map(
-  Object.entries(registryJson.cloudflareVerifiedCategories as Record<string, BotActor>),
-);
+/** The groups of Cloudflare, `AI Assistant`, and of Vercel, `ai_assistant`. */
+const VERIFIED_CATEGORIES: ReadonlyMap<string, BotActor> = new Map(Object.entries(registryJson.verifiedCategories as Record<string, BotActor>));
 export const DEFAULT_IP_SNAPSHOT: IpSnapshotData = ipSnapshotJson;
 
 const UA_RULES = BOT_REGISTRY.filter((b) => !b.robotsOnly).map((entry) => ({ entry, regex: new RegExp(entry.pattern, "i") }));
 
 let defaultMatcher: IpSnapshotMatcher | undefined;
 
-/** The bundled lists are immutable, so one matcher serves every request in the process. */
+/** One set of lists serves every request in the process. */
 export function createSnapshotMatcher(custom?: Record<string, string[]>): IpSnapshotMatcher {
-  if (!custom || Object.keys(custom).length === 0) return (defaultMatcher ??= new IpSnapshotMatcher(DEFAULT_IP_SNAPSHOT));
+  defaultMatcher ??= new IpSnapshotMatcher(DEFAULT_IP_SNAPSHOT);
+  if (!custom || Object.keys(custom).length === 0) return defaultMatcher;
   for (const [id, cidrs] of Object.entries(custom)) {
     const { v4, v6 } = compileCidrs(cidrs);
     if (v4.length + v6.length === 0) warnOnce(`custom-ranges:${id}`, `customIpRanges["${id}"] contains no usable address range.`);
   }
-  return new IpSnapshotMatcher(DEFAULT_IP_SNAPSHOT, custom);
+  return defaultMatcher.with(custom);
 }
 
 /** Programs that name themselves a bot. A trailing letter ("robotics", "bottom") is not a match. */
@@ -111,7 +111,7 @@ const DEVICE_RE = /\((?=[^()]*\bAndroid\b)(?![^()]*(?:compatible|https?:|www\.|@
 export function matchDeclaredBot(userAgent: string): BotRegistryEntry | null {
   if (!userAgent) return null;
   for (const { entry, regex } of UA_RULES) if (regex.test(userAgent)) return entry;
-  const self = SELF_NAMED_BOT_RE.exec(userAgent.slice(0, 1024).replace(DEVICE_RE, " "));
+  const self = SELF_NAMED_BOT_RE.exec(userAgent.slice(0, 1024).replace(DEVICE_RE, " ").replace(/@[\w.-]+/g, " "));
   return self ? { name: self[0], pattern: "", operator: "unknown", actor: "other_bot", source: "" } : null;
 }
 
@@ -155,12 +155,37 @@ export function findBotByName(name: string): BotRegistryEntry | null {
   return BOT_REGISTRY.find((b) => b.name.toLowerCase() === key) ?? null;
 }
 
-/** Maps a Cloudflare verified-bot category. New categories become `other_bot`. */
-export function mapCloudflareVerifiedCategory(category?: string): BotActor {
-  return CLOUDFLARE_CATEGORIES.get(category?.trim().toLowerCase() ?? "") ?? "other_bot";
+/** Finds who a platform means by the name of a bot that it verified. Some agents have no User-Agent of their own, only keys. */
+export function findByPlatformName(name: string): KnownBot | null {
+  return findBotByName(name) ?? SIGNER_ALLOWLIST.find((s) => s.platformNames?.includes(name.trim().toLowerCase())) ?? null;
+}
+
+/**
+ * Maps the group in which a platform puts a bot that it verified. Any other group becomes `other_bot`. So does
+ * Vercel's `ai_crawler`: it also holds search crawlers and browsers for hire, which train nothing.
+ */
+export function mapVerifiedCategory(category?: string): BotActor {
+  return VERIFIED_CATEGORIES.get(category?.trim().toLowerCase() ?? "") ?? "other_bot";
 }
 
 const stripWww = (host: string) => host.toLowerCase().replace(/^www\./, "");
+
+/**
+ * Parameters that a vendor adds to a link itself. The browser script sends them as these words, never with a value.
+ *
+ * - `googsrc=ai-uk`: a link in an AI answer of Google's UK search.
+ * - `oppref`: the click id of an advertisement in ChatGPT.
+ */
+export type VendorMarker = "googsrc=ai-uk" | "oppref";
+
+/** What is known about how a visitor got to a page. */
+export interface Arrival {
+  referrer?: string | null;
+  utmSource?: string | null;
+  marker?: VendorMarker;
+}
+
+const GOOGLE_RE = /^(?:(?:[\w-]+\.)*google(?:\.[a-z]{2,3}){1,2}|com\.google\.android\.googlequicksearchbox)$/;
 
 /**
  * Finds the AI product a visit came from. Hosts match exactly: `help.openai.com` is a support page,
@@ -169,24 +194,33 @@ const stripWww = (host: string) => host.toLowerCase().replace(/^www\./, "");
  * People copy links together with their `utm_source`. So a marker in the address counts only when no other
  * site is known to have sent the visitor.
  */
-export function detectAiReferral(referrer: string | null | undefined, rawUrl: string | URL, siteHost?: string): Referral | null {
+export function findReferral({ referrer, utmSource, marker }: Arrival, siteHost?: string): Referral | null {
   let from = "";
   try {
     const ref = new URL(referrer ?? "");
     from = stripWww(ref.hostname);
-    const source = ref.protocol === "android-app:" ? AI_REFERRER_APPS.get(from) : AI_REFERRER_HOSTS.get(from);
     if (siteHost && from === stripWww(siteHost.replace(/:\d+$/, ""))) return null; // A page of this site.
-    if (source) return { source, via: "referrer" };
+    // `*.` in the list stands for one name, as in a certificate.
+    const source = ref.protocol === "android-app:" ? AI_REFERRER_APPS.get(from) : (AI_REFERRER_HOSTS.get(from) ?? AI_REFERRER_HOSTS.get(from.replace(/^[^.]+/, "*")));
+    if (source) return { source, via: "referrer", ...(marker === "oppref" && source === "chatgpt" ? { paid: true as const } : {}) };
   } catch {
     // No referrer.
   }
+  if (marker === "googsrc=ai-uk" && (from === "" || GOOGLE_RE.test(from))) return { source: "google_ai", via: "marker" };
+  if (from !== "") return null;
+  if (marker === "oppref") return { source: "chatgpt", via: "marker", paid: true };
+  // Copilot writes `utm_source=copilot.com?form=…`.
+  const source = AI_UTM_TOKENS.get((utmSource ?? "").split("?")[0]!.trim().toLowerCase());
+  return source ? { source, via: "utm" } : null;
+}
+
+/** The same for the address of a request and its `Referer` header. */
+export function detectAiReferral(referrer: string | null | undefined, rawUrl: string | URL, siteHost?: string): Referral | null {
   try {
     const { searchParams } = typeof rawUrl === "string" ? new URL(rawUrl) : rawUrl;
-    // Google adds this one itself, to links on its own result pages.
-    if (searchParams.get("googsrc") === "ai-uk" && (from === "" || /^(?:[\w-]+\.)*google(?:\.[a-z]{2,3}){1,2}$/.test(from))) return { source: "google_ai", via: "marker" };
-    const source = from === "" ? AI_UTM_TOKENS.get(searchParams.get("utm_source")?.trim().toLowerCase() ?? "") : undefined;
-    return source ? { source, via: "utm" } : null;
+    const marker = searchParams.get("googsrc") === "ai-uk" ? "googsrc=ai-uk" : searchParams.get("oppref") ? "oppref" : undefined;
+    return findReferral({ referrer, utmSource: searchParams.get("utm_source"), marker }, siteHost);
   } catch {
-    return null;
+    return findReferral({ referrer }, siteHost);
   }
 }

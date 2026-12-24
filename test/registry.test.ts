@@ -17,8 +17,10 @@ import {
   SIGNER_ALLOWLIST,
 } from "./helpers/internal";
 import type { RequestEvent } from "../src/types";
-// @ts-expect-error plain JavaScript module without types
-import { extractPrefixes, parseSail, reviewFeed } from "../scripts/lib/feeds.mjs";
+import { defaultKeyStore } from "../src/keys";
+import { SECRET } from "./helpers/http";
+import { makeKey, sign } from "./helpers/sign";
+import { extractPrefixes, parseSail, reviewFeed } from "../src/feeds";
 // @ts-expect-error plain JavaScript module without types
 import { refresh } from "../scripts/update-registry.mjs";
 import { checkLists } from "../src/cli/doctor";
@@ -77,17 +79,53 @@ describe("every bot is compared with its own vendor's list", () => {
   it("Claude Code runs on the developer's machine and is never compared with Anthropic's list", async () => {
     const ev = await see("Claude-User (claude-code/2.1.354; +https://support.anthropic.com/)", OUTSIDE);
     expect(ev.identity).toMatchObject({ status: "claimed", name: "Claude Code", operator: "anthropic", verifiable: false, edgeCheck: { result: "not_run" } });
-    expect(ev.hint).toBe("ai_agent");
+    expect(ev.hint).toBe("ai_user_fetch"); // Anthropic's own word for it is `Claude-User`.
+  });
+
+  it("a mail address in a User-Agent names no bot", async () => {
+    const ev = await see("news-tracker/1.0 (AXIA Enterprises; axia@mail.grokbot.com)", OUTSIDE);
+    expect(ev.identity).toBeNull();
+    expect(matchDeclaredBot("Mozilla/5.0 (compatible; crawler@example.com)")?.name).toBe("crawler");
+    for (const ua of ["GrokBot/1.0", "xAI-Grok/1.0", "Grok-DeepSearch/1.0", "Mozilla/5.0 (compatible; GrokBot/1.0; +https://x.ai/)"]) expect(matchDeclaredBot(ua)?.name, ua).toBe("GrokBot");
   });
 
   it("every signer has a documented Signature-Agent value, and its keys are on the same host", () => {
-    expect(SIGNER_ALLOWLIST.map((s) => s.id).sort()).toEqual(["cloudflare-browser-run", "firecrawl", "google-agent", "hyperbrowser", "kernel", "kernel-searchbot", "openai-chatgpt-agent"]);
+    expect(SIGNER_ALLOWLIST.map((s) => s.id).sort()).toEqual(["cloudflare-browser-run", "exa-searchbot", "exa-searchbot-images", "exa-user", "firecrawl", "google-agent", "hyperbrowser", "jina-reader", "kernel", "kernel-searchbot", "openai-chatgpt-agent", "parallel-shap-user", "parallel-shapbot", "youbot"]);
     for (const s of SIGNER_ALLOWLIST) {
       expect(s.agentUrls, s.id).toHaveLength(1);
       expect(s.directoryUrl, s.id).toBe(`${s.agentUrls[0]}/.well-known/http-message-signatures-directory`);
       expect(s.evidenceUrl, s.id).toMatch(/^https:/);
       expect(findSigner(s.agentUrls[0]!)?.id).toBe(s.id);
+      // One bot has one name and one kind, whether it signs or only writes its User-Agent.
+      const bot = BOT_REGISTRY.find((b) => b.name === s.name);
+      if (bot) expect([s.id, s.operator, s.actor]).toEqual([s.id, bot.operator, bot.actor]);
     }
+  });
+
+  it("a demonstration key that anybody can sign with is no signer", () => {
+    expect(findSigner("https://http-message-signatures-example.research.cloudflare.com")).toBeNull();
+  });
+
+  it.each([
+    ["https://crawler.exa.ai", "ExaSearchBot", "exa", "ai_search_crawler"],
+    ["https://images.crawler.exa.ai", "ExaSearchBot-Images", "exa", "ai_search_crawler"],
+    ["https://exauser.crawler.exa.ai", "ExaUser", "exa", "ai_user_fetch"],
+    ["https://shapbot.parallel.ai", "ShapBot", "parallel", "ai_search_crawler"],
+    ["https://shap-user.parallel.ai", "Shap-User", "parallel", "ai_user_fetch"],
+    ["https://you.com", "YouBot", "you", "ai_search_crawler"],
+    ["https://r.jina.ai", "Jina Reader", "jina", "ai_user_fetch"],
+  ])("a visit signed by %s is proven, however ordinary its User-Agent looks", async (agent, name, operator, actor) => {
+    const key = await makeKey();
+    const nowSec = Math.floor(FRESH / 1000);
+    const chrome = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36";
+    for (const header of [`"${agent}"`, `sig1="${agent}"`]) {
+      defaultKeyStore.clear();
+      await defaultKeyStore.prime(findSigner(agent)!, [key.jwk], 600_000, FRESH);
+      const headers = await sign({ key, url: "https://shop.example/", agent: header, components: header[0] === '"' ? undefined : '"@authority" "signature-agent";key="sig1"', nowSec, headers: { "user-agent": chrome } });
+      const { event } = await explainRequest({ method: "GET", url: "https://shop.example/", headers }, { publicHosts: ["shop.example"], nowMs: () => FRESH });
+      expect((event as RequestEvent).identity, header).toMatchObject({ status: "verified", name, operator, class: actor, edgeCheck: { method: "signature" } });
+    }
+    defaultKeyStore.clear();
   });
 });
 
@@ -164,7 +202,8 @@ describe("an agent that names itself is found, however much it looks like a brow
   const browserHeaders = { accept: "text/html", "accept-language": "en", "sec-fetch-site": "none", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document", "sec-ch-ua": '"Chromium";v="143"' };
   it.each([
     [`${chrome} Agent-NovaAct/0.9`, "NovaAct", "ai_agent"],
-    [`${chrome}; Manus-User/1.0`, "Manus-User", "other_bot"],
+    [`${chrome}; Manus-User/1.0`, "Manus-User", "ai_agent"],
+    [`${chrome} Aider/0.86.1 +https://aider.chat/`, "Aider", "ai_agent"],
     [`${chrome}; Devin/1.0; +devin.ai`, "Devin", "ai_user_fetch"],
     [`${chrome} Browser-Use/0.9`, "Browser Use", "ai_agent"],
     [`${chrome} Skyvern/1.0`, "Skyvern", "ai_agent"],
@@ -243,7 +282,7 @@ describe("an old list may confirm a bot but not accuse one", () => {
   it("says once per list that it is too old, and what to do", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const visit = async (ua: string, clientIp: string, days: number) => {
-      const obs = createObserver({ env: "production", sink: { async send() {} }, nowMs: () => FRESH + days * 24 * HOUR });
+      const obs = createObserver({ env: "production", siteSecret: SECRET, refreshAddressLists: false, sink: { async send() {} }, nowMs: () => FRESH + days * 24 * HOUR });
       await obs.observe({ request: { method: "GET", url: "https://shop.example/", headers: new Headers({ "user-agent": ua }) }, status: 200, platform: { platform: "node", clientIp } });
     };
     await visit("DuckDuckBot/1.1", OUTSIDE, 1);
@@ -293,6 +332,62 @@ describe("referrals", () => {
     expect(from("android-app://com.openai.chatgpt/")?.source).toBe("chatgpt");
     expect(from(null, "?utm_source=ChatGPT.com")).toEqual({ source: "chatgpt", via: "utm" });
     expect(from("https://www.google.com/", "?googsrc=ai-uk")).toEqual({ source: "google_ai", via: "marker" });
+  });
+
+  it("finds Microsoft 365 Copilot on every host it answers from, and Meta's link page", () => {
+    for (const host of ["cr.m365copilotapp.svc.cloud.microsoft", "eu-2.m365copilotapp.svc.cloud.microsoft", "m365copilotapp.svc.cloud.microsoft"]) {
+      expect(detectAiReferral(`https://${host}/`, PAGE), host).toEqual({ source: "copilot", via: "referrer" });
+    }
+    expect(detectAiReferral("https://l.meta.ai/", PAGE)?.source).toBe("meta");
+    for (const host of ["m365copilotapp.svc.cloud.microsoft.evil.example", "xm365copilotapp.svc.cloud.microsoft", "svc.cloud.microsoft", "teams.svc.cloud.microsoft", "docs.meta.ai", "evil.chatgpt.com.example"]) {
+      expect(detectAiReferral(`https://${host}/`, PAGE), host).toBeNull();
+    }
+  });
+
+  it("reads the tag of Copilot, which has a question mark in the middle", () => {
+    expect(detectAiReferral(null, `${PAGE}?utm_source=copilot.com?form=MA13FW`)).toEqual({ source: "copilot", via: "utm" });
+    expect(detectAiReferral(null, `${PAGE}?utm_source=newsletter?copilot.com`)).toBeNull();
+  });
+
+  it("an advertisement in ChatGPT is ChatGPT, paid, whatever tag the advertiser added", () => {
+    const from = (ref: string | null, q: string) => detectAiReferral(ref, PAGE + q);
+    const ad = { source: "chatgpt", via: "marker", paid: true };
+    expect(from(null, "?oppref=abc123")).toEqual(ad);
+    expect(from(null, "?utm_source=autumn_sale&utm_medium=cpc&oppref=abc123")).toEqual(ad);
+    expect(from(null, "?utm_source=chatgpt&oppref=abc123")).toEqual(ad);
+    expect(from("https://chatgpt.com/", "?oppref=abc123")).toEqual({ source: "chatgpt", via: "referrer", paid: true });
+    expect(from("https://chatgpt.com/", "")).not.toHaveProperty("paid");
+    expect(from(null, "?oppref=")).toBeNull();
+    // Somebody else sent the visitor, by a copied link.
+    expect(from("https://www.google.com/", "?oppref=abc123")).toBeNull();
+    expect(from("https://www.perplexity.ai/", "?oppref=abc123")).toEqual({ source: "perplexity", via: "referrer" });
+    expect(detectAiReferral("https://shop.example/", `${PAGE}?oppref=abc123`, "shop.example")).toBeNull();
+  });
+
+  it("Google's marker counts in its app and without a referrer, and not from elsewhere", () => {
+    const from = (ref: string | null, q = "?googsrc=ai-uk") => detectAiReferral(ref, PAGE + q);
+    const google = { source: "google_ai", via: "marker" };
+    for (const ref of [null, "https://www.google.com/", "https://www.google.co.uk/", "android-app://com.google.android.googlequicksearchbox/"]) expect(from(ref), String(ref)).toEqual(google);
+    for (const ref of ["https://news.example/", "https://google.evil.example/", "android-app://com.example.reader/"]) expect(from(ref), ref).toBeNull();
+    expect(from("https://www.google.com/", "?googsrc=other")).toBeNull();
+  });
+
+  it("a tag that others use too, or that came with a copied link, is no AI referral", () => {
+    // `openai` marks any program built on OpenAI's API.
+    for (const q of ["utm_source=openai", "utm_source=google", "utm_source=bing", "utm_source=x.com"]) expect(detectAiReferral(null, `${PAGE}?${q}`), q).toBeNull();
+    for (const ref of ["https://www.google.com/", "https://www.bing.com/", "https://duckduckgo.com/", "https://mail.example/"]) {
+      expect(detectAiReferral(ref, `${PAGE}?utm_source=chatgpt.com`), ref).toBeNull();
+    }
+    for (const ref of ["https://shop.example/", "https://www.shop.example/a"]) expect(detectAiReferral(ref, `${PAGE}?utm_source=chatgpt.com`, "shop.example"), ref).toBeNull();
+  });
+
+  it("a program that opens a tagged link was not sent by an AI answer", async () => {
+    const tagged = `${PAGE}?utm_source=chatgpt.com`;
+    const chrome = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36";
+    for (const ua of ["curl/8.14.1", "python-requests/2.32.3", chrome.replace("Chrome/", "HeadlessChrome/"), "GPTBot/1.3", "LinkCheckerBot/1.0"]) {
+      expect((await see(ua, undefined, FRESH, tagged)).referral, ua).toBeNull();
+      expect((await see(ua, undefined, FRESH, PAGE, { referer: "https://chatgpt.com/" })).referral, ua).toBeNull();
+    }
   });
 
   it("keeps the referral when the client kind is uncertain", async () => {

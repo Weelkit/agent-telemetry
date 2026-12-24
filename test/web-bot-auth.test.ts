@@ -240,6 +240,133 @@ describe("loading and keeping keys", () => {
   });
 });
 
+describe("a signer renews its keys", () => {
+  const kernel = findSigner("https://www.kernel.sh")!;
+  const fromKernel = (o: Partial<SignOptions> = {}) => signed({ agent: '"https://www.kernel.sh"', ...o });
+  const kernelKeys = async (jwk: object, primedSec: number, ttlSec = 3600) => {
+    const keyStore = new SignerKeyStore();
+    await keyStore.prime(kernel, [jwk], ttlSec * 1000, primedSec * 1000);
+    return keyStore;
+  };
+
+  it("asks again when its copy of the key has run out, and never calls the genuine signature a fake", async () => {
+    const keyStore = await kernelKeys({ ...key.jwk, exp: NOW - 600 }, NOW - 1800);
+    const fetchKeyDirectory = vi.fn(async () => directory([{ ...key.jwk, exp: NOW + 3600 }]));
+    const headers = await fromKernel();
+    // Not waiting for the answer: unproven for now, but no accusation.
+    expect(await check(headers, { keyStore, fetchKeyDirectory })).toMatchObject({ outcome: "unverified", reason: "key-not-found", operator: "kernel" });
+    await new Promise((r) => setTimeout(r, 5));
+    expect(await check(headers, { keyStore, fetchKeyDirectory })).toMatchObject({ outcome: "verified", keyset: "fresh" });
+    expect(fetchKeyDirectory).toHaveBeenCalledTimes(1);
+  });
+
+  it("verifies the very same request when it may wait for the new copy", async () => {
+    const keyStore = await kernelKeys({ ...key.jwk, exp: NOW - 600 }, NOW - 1800);
+    const fetchKeyDirectory = vi.fn(async () => directory([{ ...key.jwk, exp: NOW + 3600 }]));
+    expect(await check(await fromKernel(), { keyStore, fetchKeyDirectory, waitForKeys: true })).toMatchObject({ outcome: "verified" });
+  });
+
+  it("asks at most once a minute while the signer keeps sending an old copy", async () => {
+    const keyStore = await kernelKeys({ ...key.jwk, exp: NOW - 600 }, NOW - 1800);
+    const fetchKeyDirectory = vi.fn(async () => directory([{ ...key.jwk, exp: NOW - 600 }]));
+    for (const sec of [0, 1, 30, 59, 61]) {
+      const opts = { keyStore, fetchKeyDirectory, waitForKeys: true, nowMs: (NOW + sec) * 1000 };
+      expect(await check(await fromKernel({ nowSec: NOW + sec }), opts), `${sec} s`).toMatchObject({ outcome: "unverified", reason: "key-not-found" });
+    }
+    expect(fetchKeyDirectory).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ["a cache on the way has already kept the answer for a while", { "cache-control": "max-age=3600", age: "2400" }, undefined, 1200],
+    ["the key runs out before the answer does", { "cache-control": "max-age=3600" }, 900, 900],
+    ["a key that ran out long ago says nothing about the others", { "cache-control": "max-age=3600" }, -900, 3600],
+    ["nothing shortens it", { "cache-control": "max-age=3600" }, undefined, 3600],
+  ])("keeps the keys no longer than they are good for: %s", async (_name, headers: Record<string, string>, expIn, lifetimeSec) => {
+    const keyStore = new SignerKeyStore();
+    const other = await makeKey();
+    const fetchKeyDirectory = vi.fn(async () => directory([key.jwk, { ...other.jwk, ...(expIn === undefined ? {} : { exp: NOW + expIn }) }], headers));
+    const at = async (sec: number) => (await check(await fromKernel({ nowSec: NOW + sec }), { keyStore, fetchKeyDirectory, waitForKeys: true, nowMs: (NOW + sec) * 1000 }))?.outcome;
+    expect(await at(0)).toBe("verified");
+    expect(await at(Math.floor(lifetimeSec * 0.88))).toBe("verified"); // Lifetimes vary by a tenth, so that not every server asks at once.
+    expect(fetchKeyDirectory).toHaveBeenCalledTimes(1);
+    expect(await at(Math.ceil(lifetimeSec * 1.12))).toBe("verified");
+    expect(fetchKeyDirectory).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("signatures that are not ours to judge", () => {
+  const params = `created=${NOW - 5};expires=${NOW + 300};nonce="n1"`;
+  const strangers: Array<[string, Record<string, string>]> = [
+    ["a payment scheme", { "signature-input": `sig2=("@authority" "@path");${params};keyid="k";alg="rsa-pss-sha256";tag="agent-browser-auth"`, signature: "sig2=:AAAA:" }],
+    ["a signature without a purpose", { "signature-input": `sig1=("@authority");${params};keyid="k"`, signature: "sig1=:AAAA:" }],
+    ["an older kind, as social networks send it", { signature: 'keyId="https://social.example/actor#main-key",headers="(request-target) host date",signature="AAAA"' }],
+  ];
+
+  it.each(strangers)("%s is no Web Bot Auth signature: nothing recorded, nobody accused", async (_name, headers) => {
+    const verified = cloudflareVerdict({ verifiedBotCategory: "AI Assistant", botManagement: { verifiedBot: true } });
+    for (const edge of [undefined, verified]) {
+      const { event } = await explainRequest(
+        { method: "GET", url: SHOP, headers: new Headers({ "user-agent": "Mozilla/5.0 Chrome/146.0.0.0", ...headers }) },
+        { publicHosts: ["shop.example"], nowMs: () => NOW * 1000, platform: { platform: "cloudflare", edge } },
+      );
+      expect(event!.signature).toBeNull();
+      expect(event!.conflicts ?? []).toEqual([]);
+      expect(event!.identity?.status).toBe(edge ? "verified" : undefined);
+    }
+  });
+
+  it("another scheme next to a named signer proves nothing and disproves nothing", async () => {
+    const headers = await signed({ params: `${params};keyid="${key.thumbprint}";tag="agent-browser-auth"` });
+    expect(await check(headers)).toMatchObject({ outcome: "unverified", reason: "missing-tag", signer: "https://chatgpt.com" });
+  });
+
+  it("a Web Bot Auth signature that names no signer is still incomplete", async () => {
+    const headers = await signed();
+    headers.delete("signature-agent");
+    expect(await check(headers)).toMatchObject({ outcome: "invalid", reason: "incomplete-headers" });
+  });
+
+  it("a signature that cannot be Ed25519, sent without its algorithm, is unverified", async () => {
+    const headers = await signed({ params: `${params};keyid="${key.thumbprint}";tag="web-bot-auth"` });
+    headers.set("signature", `sig1=:${btoa("r".repeat(256))}:`); // as long as an RSA signature
+    const evidence = await check(headers);
+    expect(evidence).toMatchObject({ outcome: "unverified", reason: "algorithm-mismatch" });
+    expect(evidence?.alg).toBeUndefined();
+    // Whoever says Ed25519 has to send 64 bytes.
+    headers.set("signature-input", headers.get("signature-input")!.replace(";tag", ';alg="ed25519";tag'));
+    expect(await check(headers)).toMatchObject({ outcome: "invalid", reason: "malformed-signature" });
+  });
+});
+
+describe("a request that names several signers", () => {
+  const both = ['one="https://other.example", two="https://chatgpt.com"', 'two="https://chatgpt.com", one="https://other.example"'];
+  const covered = ['"signature-agent";key="one" "signature-agent";key="two"', '"signature-agent";key="two" "signature-agent";key="one"'];
+
+  it("finds the one that signed, in whatever order they are listed", async () => {
+    for (const agent of both) {
+      for (const components of [...covered, '"signature-agent"']) {
+        for (const label of ["two", "sig1"]) {
+          const headers = await signed({ agent, components: `"@authority" ${components}`, label });
+          expect(await check(headers), `${label}: ${components}`).toMatchObject({ outcome: "verified", signer: "https://chatgpt.com" });
+        }
+      }
+    }
+  });
+
+  it("goes by the signature's own label, so a stranger's signature is not held against a known signer", async () => {
+    const stranger = await makeKey();
+    for (const agent of both) {
+      const headers = await signed({ key: stranger, agent, components: `"@authority" ${covered[0]}`, label: "one" });
+      expect(await check(headers)).toMatchObject({ outcome: "unverified", reason: "signer-not-allowlisted", signer: "https://other.example" });
+    }
+  });
+
+  it("a signer that is listed but not covered gets no credit", async () => {
+    const headers = await signed({ agent: both[0], components: '"@authority" "signature-agent";key="one"', label: "sig1" });
+    expect(await check(headers)).toMatchObject({ outcome: "unverified", reason: "signer-not-allowlisted" });
+  });
+});
+
 describe("strict parsing and coverage", () => {
   const base = `created=${NOW - 5};expires=${NOW + 300}`;
 
@@ -515,8 +642,8 @@ describe("RFC 9421 vectors", () => {
 });
 
 describe("found by scripts/mutate.mjs: rules that no test guarded", () => {
-  it("a key outside its own validity verifies nothing", async () => {
-    for (const [limits, outcome] of [[{ exp: NOW - 3600 }, "invalid"], [{ nbf: NOW + 3600 }, "invalid"], [{ nbf: NOW - 10, exp: NOW + 10 }, "verified"]] as const) {
+  it("a key outside its own validity verifies nothing, and accuses nobody", async () => {
+    for (const [limits, outcome] of [[{ exp: NOW - 3600 }, "unverified"], [{ nbf: NOW + 3600 }, "unverified"], [{ nbf: NOW - 10, exp: NOW + 10 }, "verified"]] as const) {
       const s = new SignerKeyStore();
       await s.prime(chatgpt, [{ ...key.jwk, ...limits }], 600_000, NOW * 1000);
       expect((await check(await signed(), { keyStore: s }))!.outcome, JSON.stringify(limits)).toBe(outcome);

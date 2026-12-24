@@ -15,7 +15,7 @@ interface Case {
   expect: object[];
 }
 const cases = JSON.parse(fs.readFileSync(new URL("../schema/label-cases.json", import.meta.url), "utf8")) as Case[];
-const row = (u: LabelUpdate) => JSON.stringify({ kind: u.kind, site: u.event.site, id: u.kind === "page" ? u.event.page.instance : u.id, ...u.label });
+const row = (u: LabelUpdate) => JSON.stringify({ kind: u.kind, site: u.event.site, id: u.kind === "page" ? u.event.page.instance : u.id, ...u.label, ...(u.referral ? { referral: u.referral } : {}) });
 
 describe("schema/label-cases.json", () => {
   it.each(cases)("$name", ({ options, events, expect: wanted }) => {

@@ -2,13 +2,14 @@ import type { TelemetryEvent, TelemetrySink } from "../types";
 
 /** One line per event, for people. */
 export function describeEvent(event: TelemetryEvent): string {
-  if (event.kind === "page") {
-    const { page, binding } = event;
-    return `page ${page.path} ${page.nav} visible=${page.visibleMs}ms scroll=${page.scrollPct}% interacted=${page.interacted} token=${binding.status}`;
-  }
-  const { request, identity, client, referral } = event;
+  const { identity, referral } = event;
   const who = identity ? ` ${identity.status}:${identity.name}` : "";
   const from = referral ? ` from=${referral.source}` : "";
+  if (event.kind === "page") {
+    const { page, binding } = event;
+    return `page ${page.path} ${page.nav}${who}${from} visible=${page.visibleMs}ms scroll=${page.scrollPct}% interacted=${page.interacted} token=${binding.status}`;
+  }
+  const { request, client } = event;
   return `${request.method} ${request.path} ${request.status ?? "-"} ${event.hint}${who}${from} [${client.evidence.join(" ")}]`;
 }
 

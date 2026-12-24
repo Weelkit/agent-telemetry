@@ -4,10 +4,12 @@ import { spawn } from "node:child_process";
 import { createHmac } from "node:crypto";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { agentTelemetry } from "../src/adapters/node";
 import { resetWarnings } from "../src/detached";
 import type { ObserverOptions, TelemetryEvent } from "../src/index";
 import { Courier, consoleSink, createObserver, webhookSink, weelkitSink, DeliveryError, EventBatcher } from "./helpers/internal";
-import { collect, listen, NAVIGATION, SECRET } from "./helpers/http";
+import { page } from "./helpers/events";
+import { collect, listen, NAVIGATION, SECRET, snapshot } from "./helpers/http";
 
 const event = (n = 0) => ({ v: 3, kind: "request", eventId: `event-${n}`, env: "production" }) as unknown as TelemetryEvent;
 const request = { method: "GET", url: "https://shop.example/", headers: new Headers(NAVIGATION) };
@@ -246,9 +248,32 @@ describe("settings are found, and nothing is discarded in silence", () => {
   };
 
   it("without a destination, says once in production how to add one", async () => {
-    await see({ env: "production" });
+    await see({ env: "production", siteSecret: SECRET });
     expect(warnings()).toEqual([expect.stringMatching(/sent nowhere.*WEELKIT_ENDPOINT/)]);
     expect(log).not.toHaveBeenCalled();
+  });
+
+  it("without a site secret, says once in production what is lost and how to get it", async () => {
+    const { obs } = await see({ env: "production", sink: collect().sink });
+    await obs.observePage({ body: snapshot(), request: { ...request, method: "POST" }, platform });
+    await see({ env: "production", sink: collect().sink });
+    expect(warnings()).toEqual([expect.stringMatching(/WEELKIT_SITE_SECRET is not set.*page views.*requests.*visitorKey.*openssl rand -hex 32/)]);
+  });
+
+  it("the page event alone is enough to say so, as on a site of static files", async () => {
+    const obs = createObserver({ env: "production", sink: collect().sink });
+    const ev = await obs.observePage({ body: snapshot({ r: "https://chatgpt.com" }), request: { ...request, method: "POST" }, platform });
+    expect(ev).toMatchObject({ page: { path: "/pricing" }, referral: { source: "chatgpt" }, binding: { status: "absent" } });
+    expect(warnings()).toEqual([expect.stringContaining("WEELKIT_SITE_SECRET is not set")]);
+  });
+
+  it("nothing is said about it in development, with a secret, or without the browser script", async () => {
+    await see({ env: "development", sink: collect().sink });
+    await see({ env: "production", sink: collect().sink, siteSecret: SECRET });
+    await see({ env: "production", sink: collect().sink, beacon: false });
+    expect(warnings()).toEqual([]);
+    await see({ env: "production", sink: collect().sink, siteSecret: "short" }); // This has a message of its own.
+    expect(warnings()).toEqual([expect.stringContaining("could be guessed")]);
   });
 
   it("without a destination, prints events in development", async () => {
@@ -298,8 +323,55 @@ describe("settings are found, and nothing is discarded in silence", () => {
   it("the console line names who, what and why", async () => {
     const lines: string[] = [];
     const { ev } = await see({ sink: collect().sink });
-    await consoleSink((l) => lines.push(l)).send([{ ...ev, referral: { source: "chatgpt", via: "utm" } }]);
+    await consoleSink((l) => lines.push(l)).send([{ ...ev, referral: { source: "chatgpt", via: "utm" } }, page(1, { referral: { source: "claude", via: "utm" } }), page(2, { identity: { name: "Googlebot", class: "search_crawler", status: "verified", verifiable: true, edgeCheck: { method: "ip_snapshot", result: "match" } } })]);
     expect(lines[0]).toMatch(/GET \/ 200 browser_pending from=chatgpt \[fm_navigate:strong/);
+    expect(lines[1]).toMatch(/page \/pricing load from=claude visible=0ms/);
+    expect(lines[2]).toMatch(/page \/pricing load verified:Googlebot visible=0ms/);
+  });
+});
+
+describe("where a host may stop the process after a response", () => {
+  const HOSTS: Array<[string, string]> = [["AWS Lambda", "AWS_LAMBDA_FUNCTION_NAME"], ["Cloud Run", "K_SERVICE"]];
+
+  it.each(HOSTS)("%s: each event is sent at once, and one line says how to lose none", async (host, variable) => {
+    vi.stubEnv(variable, "shop");
+    const { events, sink } = collect();
+    const obs = createObserver({ sink, siteSecret: SECRET, flushIntervalMs: 60_000 });
+    obs.record(event(1));
+    await tick(5);
+    expect(events).toHaveLength(1);
+    obs.record(event(2));
+    await tick(5);
+    expect(events).toHaveLength(2);
+    expect(warnings()).toEqual([expect.stringMatching(new RegExp(`${host}.*flush\\(\\)`))]);
+  });
+
+  it("flush() before the function returns sends everything, though the host stops right after", async () => {
+    vi.stubEnv("AWS_LAMBDA_FUNCTION_NAME", "shop");
+    const { events, sink } = collect();
+    const slow = { send: async (batch: TelemetryEvent[]) => (await tick(20), sink.send(batch)) };
+    const telemetry = agentTelemetry({ sink: slow, siteSecret: SECRET });
+    const site = await listen((req, res) => telemetry(req, res, () => res.setHeader("content-type", "text/html").end("<p>")));
+    await fetch(site.url);
+    await telemetry.flush(); // From here on, nothing would run any more.
+    expect(events).toHaveLength(1);
+    site.close();
+  });
+
+  it("nothing changes with waitUntil, or on a server that keeps running", async () => {
+    vi.stubEnv("AWS_LAMBDA_FUNCTION_NAME", "shop");
+    const { events, sink } = collect();
+    const pending: Array<Promise<unknown>> = [];
+    createObserver({ sink, siteSecret: SECRET }).record(event(1), (p) => pending.push(p));
+    await Promise.all(pending);
+    expect(events).toHaveLength(1);
+    vi.stubEnv("AWS_LAMBDA_FUNCTION_NAME", "");
+    const obs = createObserver({ sink, siteSecret: SECRET, flushIntervalMs: 60_000 });
+    obs.record(event(2));
+    await tick(5);
+    expect(events).toHaveLength(1);
+    expect(warnings()).toEqual([]);
+    await obs.shutdown();
   });
 });
 

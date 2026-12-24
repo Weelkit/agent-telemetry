@@ -171,7 +171,7 @@ export function checkLists(nowMs = Date.now()): Check {
     found:
       `the bundled lists are ${days} day(s) old, registry ${REGISTRY_VERSION}. All ${FEEDS.size} can confirm a genuine bot. ` +
       `Fresh enough to expose a fake: ${names(complete.filter(isFresh))}. Too old for that: ${names(expired)}`,
-    ...(isLate ? { fix: "Update the package, or pass current ranges in customIpRanges." } : {}),
+    ...(isLate ? { fix: "Update the package, or pass current ranges in customIpRanges. Until then your server fetches a list again when it needs it, if it can reach the operator." } : {}),
   };
 }
 

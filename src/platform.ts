@@ -15,6 +15,19 @@ export function isVercelRuntime(): boolean {
   }
 }
 
+/**
+ * A host that may stop the process as soon as a response is out, by a variable that the host itself sets.
+ * Netlify Functions run on AWS Lambda and have its variables.
+ */
+export function pausingHost(): "AWS Lambda" | "Cloud Run" | undefined {
+  try {
+    const env = typeof process !== "undefined" ? process.env : undefined;
+    return env?.AWS_LAMBDA_FUNCTION_NAME ? "AWS Lambda" : env?.K_SERVICE ? "Cloud Run" : undefined;
+  } catch {
+    return undefined; // Deno without --allow-env
+  }
+}
+
 /** `process`, found without naming it: Next.js warns about every `process.on` it sees in edge code. */
 export function nodeProcess(): NodeJS.Process | undefined {
   return (globalThis as { process?: NodeJS.Process }).process;

@@ -11,11 +11,19 @@
  *   3. An event has a clean path, a known label, and an address only when it can be checked.
  *   4. The same request gives the same event again, apart from its id.
  *   5. A page event is bound only by a token of this site.
+ *   6. However many visitors claim to be bots, a vendor is asked for its address list once a day.
  */
 import { availableParallelism } from "node:os";
 import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
 import { createObserver } from "../dist/index.js";
 import { labelEvents } from "../dist/labels.js";
+
+/** Nothing goes out from here. Counts how often the SDK wants to renew an address list. */
+const asked = new Map();
+globalThis.fetch = async (url) => {
+  asked.set(url, (asked.get(url) ?? 0) + 1);
+  return new Response("", { status: 503 });
+};
 
 const SECRET = "redteam-secret-0123456789abcdef0123456789";
 const flag = (name, fallback) => {
@@ -152,6 +160,8 @@ async function fuzz({ seed, count }) {
     }
   }
   await new Promise((r) => setTimeout(r, 50));
+  if (asked.size === 0) fail("no address list was renewed, so that part was not tested", "");
+  for (const [url, times] of asked) if (times > 1) fail("a vendor was asked more than once a day", `${url}: ${times}`);
   return { count, events, failures: [...failures] };
 }
 

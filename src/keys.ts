@@ -7,11 +7,14 @@
  * - A failed refresh NEVER evicts keys that worked. They stay usable for 24 hours past expiry.
  * - A successful refresh that no longer lists a key does remove it. So does an empty list, which is how a
  *   signer withdraws all of its keys.
+ * - A key outside its own `nbf` and `exp` is not found. Its owner may have renewed it since our copy was made,
+ *   so that is a reason to ask again and never proof of a forgery.
  * - Redirects are not followed and only status 200 counts. `redirect: "manual"` is used because
  *   Workers rejects `"error"` on compatibility dates before 2026-12-22.
  */
 
 import { runDetached } from "./detached";
+import { FETCH_TIMEOUT_MS, readCapped, withTimeout } from "./download";
 import type { SignerEntry } from "./registry";
 import { bytesToBase64Url } from "./token";
 
@@ -57,9 +60,10 @@ const MAX_TTL_MS = 24 * 60 * 60_000;
 const POLICY_TTL_MS = 10 * 60_000;
 const MAX_STALE_MS = 24 * 60 * 60_000;
 const UNKNOWN_KEY_REFRESH_MS = 60_000;
+const CLOCK_SKEW_SEC = 300;
+const EXPIRY_GRACE_SEC = 30;
 const MAX_BACKOFF_MS = 5 * 60_000;
 const MAX_RETRY_AFTER_MS = 60 * 60_000;
-const FETCH_TIMEOUT_MS = 5_000;
 const MAX_DIRECTORY_BYTES = 64 * 1024;
 const MAX_KEYS = 32;
 const ACCEPTED_MEDIA_TYPES = new Set([
@@ -124,31 +128,15 @@ export async function normalizeKeys(raw: unknown): Promise<VerificationKey[]> {
   return out;
 }
 
-async function readCapped(res: Response, maxBytes: number): Promise<string> {
-  const declared = Number(res.headers.get("content-length") ?? "0");
-  if (declared > maxBytes) throw new Error("key directory too large");
-  if (!res.body) return "";
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let total = 0;
-  let text = "";
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) return text + decoder.decode();
-    total += value.byteLength;
-    if (total > maxBytes) {
-      await reader.cancel().catch(() => {});
-      throw new Error("key directory too large");
-    }
-    text += decoder.decode(value, { stream: true });
-  }
-}
-
-function ttlMs(res: Response): number {
+/** How long an answer is good for: until it is stale, or until the first of its keys runs out. */
+function ttlMs(res: Response, keys: readonly VerificationKey[], nowMs: number): number {
   const cc = (res.headers.get("cache-control") ?? "").toLowerCase();
   const maxAge = /(?:^|[\s,])max-age=(\d{1,9})/.exec(cc);
-  const base = cc.includes("no-store") || !maxAge ? POLICY_TTL_MS : Number(maxAge[1]) * 1000;
-  const clamped = Math.min(MAX_TTL_MS, Math.max(MIN_TTL_MS, base));
+  // A cache on the way says with `Age` how much of the time has already passed.
+  const age = /^\s*(\d{1,9})\s*$/.exec(res.headers.get("age") ?? "");
+  const base = cc.includes("no-store") || !maxAge ? POLICY_TTL_MS : (Number(maxAge[1]) - Number(age?.[1] ?? 0)) * 1000;
+  const runsOut = keys.map((k) => (k.expSec ?? Infinity) * 1000 - nowMs).filter((ms) => ms > 0);
+  const clamped = Math.min(MAX_TTL_MS, Math.max(MIN_TTL_MS, Math.min(base, ...runsOut)));
   return clamped * (0.9 + Math.random() * 0.2); // spreads refreshes from many isolates
 }
 
@@ -191,7 +179,9 @@ export class SignerKeyStore {
     const e = this.entry(signer);
     if (!e.keys || nowMs > e.freshUntilMs + MAX_STALE_MS) return { state: "unavailable" };
     const keyset = nowMs <= e.freshUntilMs ? "fresh" : "stale";
-    const keys = e.keys.filter((k) => k.thumbprint === keyid || (signer.kidMode === "label" && k.kid === keyid));
+    const nowSec = nowMs / 1000;
+    const isCurrent = (k: VerificationKey) => nowSec >= (k.nbfSec ?? 0) - CLOCK_SKEW_SEC && nowSec <= (k.expSec ?? Infinity) + EXPIRY_GRACE_SEC;
+    const keys = e.keys.filter((k) => (k.thumbprint === keyid || (signer.kidMode === "label" && k.kid === keyid)) && isCurrent(k));
     return keys.length > 0
       ? { state: "found", keys, keyset, fetchedAtMs: e.fetchedAtMs }
       : { state: "unknown_key", keyset, fetchedAtMs: e.fetchedAtMs };
@@ -211,7 +201,7 @@ export class SignerKeyStore {
     const e = this.entry(signer);
     if (e.inFlight && nowMs - e.lastAttemptMs < FETCH_TIMEOUT_MS * 2) return waitUntil ? null : e.inFlight;
     if (nowMs < e.retryAtMs) return null;
-    // Covers invented key ids, and any other reason to ask again right after an answer.
+    // Covers invented key ids, keys that have run out, and any other reason to ask again right after an answer.
     if (e.keys && nowMs <= e.freshUntilMs && nowMs - e.lastAttemptMs < UNKNOWN_KEY_REFRESH_MS) return null;
 
     e.lastAttemptMs = nowMs;
@@ -229,15 +219,15 @@ export class SignerKeyStore {
   private async load(signer: SignerEntry, e: CacheEntry, nowMs: number, fetcher: KeyFetcher): Promise<void> {
     let res: Response | undefined;
     try {
-      res = await withTimeout(fetcher(signer.directoryUrl), FETCH_TIMEOUT_MS);
+      res = await withTimeout(fetcher(signer.directoryUrl));
       if (res.status !== 200) throw new Error(`status ${res.status}`);
       const type = (res.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
       if (!ACCEPTED_MEDIA_TYPES.has(type)) throw new Error(`content type ${type || "missing"}`);
-      const body = JSON.parse(await withTimeout(readCapped(res, MAX_DIRECTORY_BYTES), FETCH_TIMEOUT_MS)) as { keys?: unknown };
+      const body = JSON.parse(await withTimeout(readCapped(res, MAX_DIRECTORY_BYTES))) as { keys?: unknown };
       if (!Array.isArray(body?.keys)) throw new Error("no list of keys");
       e.keys = await normalizeKeys(body.keys);
       e.fetchedAtMs = nowMs;
-      e.freshUntilMs = nowMs + ttlMs(res);
+      e.freshUntilMs = nowMs + ttlMs(res, e.keys, nowMs);
       e.failures = 0;
       e.retryAtMs = 0;
     } catch {
@@ -247,15 +237,6 @@ export class SignerKeyStore {
       e.retryAtMs = nowMs + Math.max(backoff, retryAfterMs(res, nowMs));
     }
   }
-}
-
-function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error("timeout")), ms);
-    (timer as { unref?: () => void }).unref?.();
-  });
-  return Promise.race([p, timeout]).finally(() => clearTimeout(timer));
 }
 
 /** Shared by every request in this process or isolate. Holds public keys only. */

@@ -15,6 +15,8 @@ function processEnv(): Record<string, string | undefined> {
 }
 
 export interface ResolvedOptions extends ObserverOptions {
+  /** Nobody set one. A weak one is a different mistake, with a message of its own. */
+  hasNoSecret: boolean;
   publicHosts?: readonly string[];
   /** Undefined means: decide per request, from the host. */
   env?: Env;
@@ -41,6 +43,7 @@ export function resolveOptions(opts: ObserverOptions = {}, platformEnv?: unknown
 
   const publicHosts = list(opts.publicHosts) ?? (hosts?.length ? hosts : site && HOSTNAME_RE.test(site) ? [site] : undefined);
   let siteSecret = opts.siteSecret ?? read("WEELKIT_SITE_SECRET");
+  const hasNoSecret = !siteSecret;
   if (siteSecret && !isStrongSecret(siteSecret)) {
     warnOnce(
       "weak-secret",
@@ -54,6 +57,7 @@ export function resolveOptions(opts: ObserverOptions = {}, platformEnv?: unknown
     ...opts,
     site,
     siteSecret,
+    hasNoSecret,
     endpoint: opts.endpoint ?? read("WEELKIT_ENDPOINT"),
     ingestKey: opts.ingestKey ?? read("WEELKIT_INGEST_KEY"),
     previousSiteSecrets: list(opts.previousSiteSecrets)?.filter(isStrongSecret),

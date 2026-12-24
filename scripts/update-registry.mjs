@@ -13,7 +13,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { extractPrefixes, reviewFeed } from "./lib/feeds.mjs";
+import { extractPrefixes, reviewFeed } from "../src/feeds.ts";
 
 const REFRESH_DATES_AFTER_MS = 7 * 86_400_000;
 

@@ -1,4 +1,4 @@
-import type { Binding, PageEvent, PageInfo, RequestEvent } from "../../src/schema";
+import type { Binding, Identity, PageEvent, PageInfo, Referral, RequestEvent } from "../../src/schema";
 
 type Deep<T> = { [K in keyof T]?: T[K] extends object | null | undefined ? Deep<NonNullable<T[K]>> | null : T[K] };
 
@@ -21,7 +21,7 @@ export function request(n: number, over: Deep<RequestEvent> = {}, minutes = 0): 
   return merge(base, over) as unknown as RequestEvent;
 }
 
-export function page(n: number, over: { page?: Partial<PageInfo>; binding?: Partial<Binding>; net?: PageEvent["net"]; site?: string } = {}, minutes = 1): PageEvent {
+export function page(n: number, over: { page?: Partial<PageInfo>; binding?: Partial<Binding>; net?: PageEvent["net"]; site?: string; referral?: Referral; identity?: Identity } = {}, minutes = 1): PageEvent {
   const base = {
     v: 3, kind: "page", eventId: id(500_000 + n * 100 + (over.page?.seq ?? 0)), ts: at(minutes), site: "shop.example", env: "production", sdk,
     page: { instance: `instance${String(n).padStart(4, "0")}`, seq: 0, path: "/pricing", nav: "load", embedded: false, visibleMs: 0, scrollPct: 0, interacted: false, automation: 0 },

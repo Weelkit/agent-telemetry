@@ -15,7 +15,8 @@ import { collect, NAVIGATION, SECRET, snapshot } from "./helpers/http";
 import { until } from "./helpers/victim";
 
 const SITE = "https://shop.example";
-const html = () => new Response("<h1>Prices</h1>", { status: 200, headers: { "content-type": "text/html", "x-own": "kept" } });
+const typeOf = (path: string) => (/\.(?:txt|md)$/.exec(path)?.[0] === ".md" ? "text/markdown" : path.endsWith(".txt") ? "text/plain" : path === "/mcp" ? "application/json" : "text/html");
+const html = (path = "/") => new Response("<h1>Prices</h1>", { status: 200, headers: { "content-type": typeOf(path), "x-own": "kept" } });
 
 interface Site {
   ask(path: string, init?: RequestInit): Promise<Response>;
@@ -29,7 +30,7 @@ const request = (path: string, init: RequestInit = {}) => new Request(SITE + pat
 const ADAPTERS: Record<string, (opts: Options) => Site | Promise<Site>> = {
   async node(opts) {
     const telemetry = node(opts);
-    const server = http.createServer((req, res) => telemetry(req, res, () => res.writeHead(200, { "content-type": "text/html", "x-own": "kept" }).end("<h1>Prices</h1>")));
+    const server = http.createServer((req, res) => telemetry(req, res, () => res.writeHead(200, { "content-type": typeOf(req.url!), "x-own": "kept" }).end("<h1>Prices</h1>")));
     await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
     const { port } = server.address() as { port: number };
     return {
@@ -47,19 +48,19 @@ const ADAPTERS: Record<string, (opts: Options) => Site | Promise<Site>> = {
   },
   hono(opts) {
     const telemetry = hono(opts);
-    const app = new Hono().use(telemetry).get("*", () => html());
+    const app = new Hono().use(telemetry).all("*", (c) => html(c.req.path));
     return { telemetry, ask: async (path, init) => app.fetch(request(path, init)) };
   },
   astro(opts) {
     const telemetry = astro(opts as never);
-    return { telemetry, ask: (path, init) => telemetry({ request: request(path, init) }, async () => html()) };
+    return { telemetry, ask: (path, init) => telemetry({ request: request(path, init) }, async () => html(path)) };
   },
   next(opts) {
-    const telemetry = withTelemetry((_request: Request, _event: unknown) => html(), { platform: "self_hosted", ...opts });
+    const telemetry = withTelemetry((request: Request, _event: unknown) => html(new URL(request.url).pathname), { platform: "self_hosted", ...opts });
     return { telemetry, ask: (path, init) => telemetry(request(path, init), undefined) };
   },
   workers(opts) {
-    const telemetry = withAgentTelemetry<unknown>({ fetch: () => html() }, opts);
+    const telemetry = withAgentTelemetry<unknown>({ fetch: (request) => html(new URL(request.url).pathname) }, opts);
     return { telemetry, ask: async (path, init) => telemetry.fetch(request(path, init), {}, undefined as never) };
   },
 };
@@ -151,6 +152,27 @@ describe.each(each)("$name", ({ start }) => {
     expect(events.map((e) => e.kind)).toEqual(Array(4).fill("page"));
     // A page of the application that only looks similar is not ours.
     expect(await (await site.ask("/docs/data/b.js")).text()).toContain("Prices");
+    site.close?.();
+  });
+});
+
+describe("what was asked for", () => {
+  const MCP = { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "user-agent": "node" }, body: '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' };
+  const asked: Array<[string, RequestInit | undefined, string, string]> = [
+    ["/pricing", undefined, "html", "page"],
+    ["/robots.txt", undefined, "robots_txt", "resource"],
+    ["/llms.txt", undefined, "llms_txt", "resource"],
+    ["/docs/llms.txt", undefined, "llms_txt", "resource"],
+    ["/docs/pricing.md", undefined, "markdown", "page"],
+    ["/mcp", MCP, "mcp", "resource"],
+  ];
+  it.each(each)("is the same on $name", async ({ start }) => {
+    const { events, sink } = collect();
+    const site = await start({ sink, maxBatchSize: 1 });
+    for (const [path, init] of asked) await site.ask(path, init ?? { headers: { "user-agent": "GPTBot/1.3", accept: "*/*" } });
+    await until(() => events.length === asked.length);
+    const seen = Object.fromEntries((events as RequestEvent[]).map(({ request: r }) => [r.path, [r.surface, r.outcome]]));
+    expect(seen).toEqual(Object.fromEntries(asked.map(([path, , surface, outcome]) => [path, [surface, outcome]])));
     site.close?.();
   });
 });

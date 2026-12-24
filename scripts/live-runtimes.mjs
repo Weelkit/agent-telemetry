@@ -35,6 +35,8 @@ const has = (command) => {
 const FORBIDDEN_ASTRO = { "src/pages/forbidden.astro": '---\nAstro.response.status = 403;\nAstro.response.headers.set("x-own", "kept");\n---\n<h1>Forbidden</h1>\n' };
 const bin = (name) => path.join("node_modules", ".bin", name);
 const astroNode = { from: "astro", build: [bin("astro"), "build"], start: () => [process.execPath, "dist/server/entry.mjs"], extra: FORBIDDEN_ASTRO, forbidden: "/forbidden" };
+// Several run at once, and two that start together would take the same port for the debugger.
+const OWN_INSPECTOR = ["--inspector-port", "0"];
 // `--ignore-lock` keeps the server in the foreground.
 const astroWorker = { from: "astro-cloudflare", build: [bin("astro"), "build"], start: (port) => [bin("astro"), "preview", "--ignore-lock", "--port", port, "--host", "127.0.0.1"], extra: FORBIDDEN_ASTRO, forbidden: "/forbidden", vars: true };
 const next = { from: "nextjs", build: [bin("next"), "build"], start: (port) => [bin("next"), "start", "-p", port, "-H", "127.0.0.1"], next: true };
@@ -76,8 +78,8 @@ const TARGETS = {
   hono: { from: "hono", start: () => [process.execPath, "server.js"] },
   "hono-bun": { from: "hono", needs: "bun", start: () => ["bun", "app.js"] },
   "hono-deno": { from: "hono", needs: "deno", start: (port) => ["deno", "serve", "-A", "--port", port, "--host", "127.0.0.1", "app.js"] },
-  workers: { from: "workers", start: (port) => [bin("wrangler"), "dev", "--port", port, "--ip", "127.0.0.1"], vars: true },
-  "workers-class": { from: "workers", start: (port) => [bin("wrangler"), "dev", "--test-scheduled", "--port", port, "--ip", "127.0.0.1"], vars: true, extra: { "src/index.ts": CLASS_WORKER }, cron: true },
+  workers: { from: "workers", start: (port) => [bin("wrangler"), "dev", "--port", port, "--ip", "127.0.0.1", ...OWN_INSPECTOR], vars: true },
+  "workers-class": { from: "workers", start: (port) => [bin("wrangler"), "dev", "--test-scheduled", "--port", port, "--ip", "127.0.0.1", ...OWN_INSPECTOR], vars: true, extra: { "src/index.ts": CLASS_WORKER }, cron: true },
   next16: next,
   "next16-base-path": { ...next, base: "/docs", extra: NEXT_BASE },
   next15: { ...next, deps: { next: "15.5.31" }, move: ["proxy.js", "middleware.js", (s) => s.replace("{ proxy }", "{ middleware }")] },
@@ -93,7 +95,7 @@ const TARGETS = {
     deps: { astro: "^6.4.8", "@astrojs/cloudflare": "^13.0.0", wrangler: "^4.177.0" },
     // This version still reads Wrangler's own configuration.
     move: ["cloudflare.config.ts", "wrangler.jsonc", () => '{ "name": "shop", "compatibility_date": "2026-12-01" }'],
-    start: (port) => [bin("wrangler"), "dev", "--config", "dist/server/wrangler.json", "--port", port, "--ip", "127.0.0.1"],
+    start: (port) => [bin("wrangler"), "dev", "--config", "dist/server/wrangler.json", "--port", port, "--ip", "127.0.0.1", ...OWN_INSPECTOR],
   },
 };
 

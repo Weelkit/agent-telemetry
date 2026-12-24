@@ -15,7 +15,7 @@
 
 import { isPublicIp, type IpSnapshotMatcher } from "./cidr";
 import { canVerifyIdentity } from "./edge";
-import { FEEDS, findBotByName, findSigner, mapCloudflareVerifiedCategory, type BotRegistryEntry } from "./registry";
+import { FEEDS, findBotByName, findByPlatformName, findSigner, mapVerifiedCategory, type BotRegistryEntry, type KnownBot } from "./registry";
 import type {
   AgentClass,
   EvidenceCode,
@@ -46,7 +46,7 @@ interface AddressCheck {
 const notRun = (evidence: EvidenceCode): AddressCheck => ({ status: "claimed", check: { method: "none", result: "not_run" }, evidence });
 
 /** Can somebody holding the client address check this name? */
-const isVerifiable = (bot: BotRegistryEntry | null): boolean => Boolean(bot && (bot.feedId || bot.rdnsSuffixes?.length));
+const isVerifiable = (bot: KnownBot | null): boolean => Boolean(bot && (bot.feedId || bot.rdnsSuffixes?.length));
 
 /** Compares the claimed bot's published address list with the client address. */
 function checkAddress(bot: BotRegistryEntry, platform: TrustedPlatformContext, matcher: IpSnapshotMatcher, nowMs: number): AddressCheck {
@@ -93,7 +93,7 @@ export function resolveIdentity(input: {
 
   const trustedBot = canVerifyIdentity(platform.edge) ? platform.edge?.bot : undefined;
   const platformName = platform.edge ? platform.edge.platform : "";
-  const platformEntry = trustedBot?.name ? findBotByName(trustedBot.name) : null;
+  const platformEntry = trustedBot?.name ? findByPlatformName(trustedBot.name) : null;
 
   const out: IdentityResolution = {
     identity: null,
@@ -125,7 +125,7 @@ export function resolveIdentity(input: {
     status: Identity["status"],
     check: Identity["edgeCheck"],
     who: { name: string; operator?: string; class: AgentClass },
-    bot: BotRegistryEntry | null,
+    bot: KnownBot | null,
   ): Identity => ({
     name: who.name.slice(0, 256),
     ...(who.operator ? { operator: who.operator } : {}),
@@ -165,13 +165,13 @@ export function resolveIdentity(input: {
       out.identity = build("verified", address.check, describe(declaredBot), declaredBot);
       return out;
     }
-    const categoryActor = trustedBot.category ? mapCloudflareVerifiedCategory(trustedBot.category) : undefined;
+    const categoryActor = trustedBot.category ? mapVerifiedCategory(trustedBot.category) : undefined;
     const signed = trustedBot.via === "signature";
     out.identity = build(
       "verified",
       { method: signed ? "signature" : "platform", result: "match" },
       {
-        name: trustedBot.name ?? (signed ? `${platformName} signed agent` : `${platformName} verified bot`),
+        name: platformEntry?.name ?? trustedBot.name ?? (signed ? `${platformName} signed agent` : `${platformName} verified bot`),
         operator: platformEntry?.operator,
         class: signed ? "ai_agent" : (platformEntry?.actor ?? categoryActor ?? "other_bot"),
       },
@@ -190,7 +190,7 @@ export function resolveIdentity(input: {
       "mismatch",
       { method: "platform", result: "miss" },
       {
-        name: trustedBot.name ?? declaredBot?.name ?? "unknown bot",
+        name: platformEntry?.name ?? trustedBot.name ?? declaredBot?.name ?? "unknown bot",
         operator: platformEntry?.operator ?? declaredBot?.operator,
         class: platformEntry?.actor ?? declaredBot?.actor ?? "other_bot",
       },

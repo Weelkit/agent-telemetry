@@ -10,6 +10,7 @@ interface Options {
   referrer?: string;
   token?: string;
   brands?: string[];
+  userAgent?: string;
   framed?: boolean;
   /** Give the page a Navigation API. */
   navigationApi?: boolean;
@@ -20,6 +21,8 @@ interface Options {
   type?: string;
   activationStart?: number;
   prerendering?: boolean;
+  /** Opened in the background. */
+  hidden?: boolean;
   scrollHeight?: number;
   sendBeacon?: boolean;
 }
@@ -41,7 +44,7 @@ function open(o: Options = {}) {
   };
   const location = new URL(o.url ?? "https://shop.example/a");
   const document = Object.assign(target(), {
-    visibilityState: "visible",
+    visibilityState: o.hidden ? "hidden" : "visible",
     referrer: o.referrer ?? "",
     prerendering: o.prerendering ?? false,
     documentElement: { get scrollHeight() { layoutReads++; return o.scrollHeight ?? 2000; } },
@@ -59,7 +62,7 @@ function open(o: Options = {}) {
       getEntriesByType: () => [{ type: o.type ?? "navigate", activationStart: o.activationStart ?? 0, transferSize: o.transferSize ?? 5000, serverTiming: o.token ? [{ name: "db", description: "x" }, { name: "wk", description: o.token }] : [] }],
     },
     navigator: {
-      userAgent: "Mozilla/5.0",
+      userAgent: o.userAgent ?? "Mozilla/5.0",
       userActivation: activation,
       serviceWorker: { controller: o.worker ? {} : null },
       userAgentData: o.brands ? { brands: o.brands.map((brand) => ({ brand })) } : undefined,
@@ -81,6 +84,8 @@ function open(o: Options = {}) {
   vm.runInNewContext(BEACON_SCRIPT, window);
   return {
     sent, types, window, document, location, activation,
+    /** The last snapshot of each view, which is all that counts. */
+    latest: () => [...new Map(sent.map((s) => [s.n, s])).values()],
     layoutReads: () => layoutReads,
     /** Runs the script a second time in the same page. */
     again: () => void vm.runInNewContext(BEACON_SCRIPT, window),
@@ -120,6 +125,97 @@ describe("snapshots are cumulative", () => {
   });
 });
 
+describe("a view is reported while it lasts", () => {
+  const seen = (page: ReturnType<typeof open>) => page.sent.map((s) => [s.q, s.vis, s.li]);
+
+  it("after one second on screen, at the first input, and when the page is left", () => {
+    const page = open();
+    page.wait(1000);
+    page.tick();
+    expect(seen(page)).toEqual([[0, 1000, 0]]);
+    page.wait(1500);
+    page.window.fire("pointerdown");
+    expect(seen(page)).toEqual([[0, 1000, 0], [1, 1000, 1]]);
+    page.wait(10 * 60_000);
+    page.close();
+    expect(seen(page)).toEqual([[0, 1000, 0], [1, 1000, 1], [2, 600_000, 1]]);
+    expect(page.latest()).toHaveLength(1);
+  });
+
+  it("no more often than that, however long and busy the visit is", () => {
+    const page = open();
+    for (let s = 0; s < 600; s++) {
+      page.wait(1000);
+      page.tick();
+      page.scroll(s * 10);
+      for (const type of ["pointerdown", "click", "keydown", "wheel"]) page.window.fire(type);
+    }
+    expect(page.sent).toHaveLength(2);
+    page.close();
+    expect(page.sent).toHaveLength(3);
+  });
+
+  it("once, when it lasted less than a second", () => {
+    const page = open();
+    page.wait(300);
+    page.close();
+    expect(seen(page)).toEqual([[0, 0, 0]]);
+    const busy = open();
+    busy.wait(300);
+    busy.window.fire("click");
+    busy.close();
+    expect(seen(busy)).toEqual([[0, 0, 1]]);
+  });
+
+  it("time in the background does not count towards the second", () => {
+    const hidden = open();
+    hidden.wait(200);
+    hidden.hide(); // Reports what there was.
+    for (let s = 0; s < 5; s++) { hidden.wait(1000); hidden.tick(); }
+    expect(seen(hidden)).toEqual([[0, 0, 0]]);
+  });
+
+  it("a page opened in a background tab says nothing before it is looked at", () => {
+    const page = open({ hidden: true });
+    for (let s = 0; s < 5; s++) { page.wait(1000); page.tick(); }
+    expect(page.sent).toEqual([]);
+    page.show();
+    page.wait(1000);
+    page.tick();
+    expect(seen(page)).toEqual([[0, 1000, 0]]);
+  });
+
+  it("each route of a single-page app on its own", () => {
+    const page = open();
+    for (const path of ["/b", "/c"]) {
+      page.wait(1000);
+      page.tick();
+      page.go(path);
+    }
+    page.tick(); // Just opened.
+    expect(page.sent.map((s) => [s.p, s.q, s.vis])).toEqual([["/a", 0, 1000], ["/b", 0, 1000]]);
+    page.wait(1000);
+    page.tick();
+    page.close();
+    expect(page.sent.map((s) => [s.p, s.q, s.vis])).toEqual([["/a", 0, 1000], ["/b", 0, 1000], ["/c", 0, 1000]]);
+  });
+
+  it("a page being prerendered does not count its time or its input", () => {
+    const page = open({ prerendering: true, hidden: true });
+    for (let s = 0; s < 3; s++) { page.wait(1000); page.tick(); }
+    expect(page.sent).toEqual([]);
+  });
+
+  it("the first input costs the page no layout", () => {
+    const page = open();
+    page.wait(1000);
+    page.tick();
+    page.window.fire("pointerdown");
+    expect(page.sent).toHaveLength(2);
+    expect(page.layoutReads()).toBe(0);
+  });
+});
+
 describe("only pages that were shown are reported", () => {
   it("a click on a link, a download or mailto: is not a page view", () => {
     const page = open();
@@ -140,7 +236,7 @@ describe("only pages that were shown are reported", () => {
     page.wait(1000);
     page.go("/c");
     page.close();
-    expect(page.sent.map((s) => [s.p, s.y, s.vis, s.li, s.u, s.r])).toEqual([
+    expect(page.latest().map((s) => [s.p, s.y, s.vis, s.li, s.u, s.r])).toEqual([
       ["/a", "navigate", 3000, 1, "chatgpt.com", "https://chatgpt.com"],
       ["/b", "spa", 1000, 0, undefined, undefined],
       ["/c", "spa", 0, 0, undefined, undefined],
@@ -238,14 +334,16 @@ describe("behind a service worker", () => {
     expect(new Set(page.sent.map((s) => s.n)).size).toBe(1);
   });
 
-  it("without one, nothing is sent before the page is left", () => {
+  it("without one, later changes wait until the page is left", () => {
     const page = open();
-    page.wait(5000);
     page.window.fire("click");
-    page.tick();
-    expect(page.sent).toEqual([]);
+    for (const seconds of [1, 5, 30]) {
+      page.wait(seconds * 1000);
+      page.tick();
+    }
+    expect(page.sent.map((s) => [s.q, s.vis, s.li])).toEqual([[0, 0, 1]]);
     page.close();
-    expect(page.sent).toHaveLength(1);
+    expect(page.sent.map((s) => [s.q, s.vis, s.li])).toEqual([[0, 0, 1], [1, 30_000, 1]]);
   });
 });
 
@@ -270,6 +368,38 @@ describe("smaller facts", () => {
     expect(utm("x=1&utm_source=ChatGPT.com&y=2")).toBe("chatgpt.com");
   });
 
+  it("says which site or Android app sent the visitor, and nothing but its origin", () => {
+    const from = (referrer: string) => { const p = open({ referrer }); p.close(); return p.sent[0]!.r; };
+    expect(from("https://chatgpt.com/c/secret-conversation?x=1#y")).toBe("https://chatgpt.com");
+    expect(from("http://localhost:3000/a")).toBe("http://localhost:3000");
+    expect(from("android-app://com.openai.chatgpt/")).toBe("android-app://com.openai.chatgpt");
+    expect(from("android-app://com.google.android.gm/https/mail.google.com/x")).toBe("android-app://com.google.android.gm");
+    expect(from("https://shop.example/cart?x=1")).toBe("https://shop.example"); // The server knows that this is its own.
+    expect(from("")).toBeUndefined();
+    expect(from("about:srcdoc")).toBeUndefined();
+  });
+
+  it("the markers of ChatGPT ads and of Google's AI answers are passed on as fixed words, without their value", () => {
+    const see = (q: string) => { const p = open({ url: `https://shop.example/a?${q}` }); p.close(); return p.sent[0]!; };
+    expect(see("utm_source=sale&oppref=gAAAAABsecret-click-id")).toMatchObject({ u: "sale", m: "oppref" });
+    expect(JSON.stringify(see("oppref=gAAAAABsecret-click-id"))).not.toContain("gAAAAAB");
+    expect(see("googsrc=ai-uk&x=1").m).toBe("googsrc=ai-uk");
+    for (const q of ["oppref=", "xoppref=1", "googsrc=other", "googsrc=ai-ukraine", "x=oppref"]) expect(see(q), q).not.toHaveProperty("m");
+  });
+
+  it("the tag of Copilot, which has a question mark in the middle", () => {
+    const p = open({ url: "https://shop.example/a?utm_source=copilot.com?form=MA13FW" });
+    p.close();
+    expect(p.sent[0]!.u).toBe("copilot.com");
+  });
+
+  it("only the page that was opened has a source, not the steps after it", () => {
+    const page = open({ url: "https://shop.example/a?oppref=x&utm_source=sale", referrer: "https://chatgpt.com/" });
+    page.go("/b?oppref=x");
+    page.close();
+    expect(page.latest().map((s) => [s.r, s.u, s.m])).toEqual([["https://chatgpt.com", "sale", "oppref"], [undefined, undefined, undefined]]);
+  });
+
   it("frames are marked, and only whole brand names match", () => {
     const see = (o: Options) => { const p = open(o); p.close(); return p.sent[0]!; };
     expect(see({ framed: true }).e).toBe(1);
@@ -278,12 +408,34 @@ describe("smaller facts", () => {
     expect(see({ brands: ["Chromium", "Dia"] }).ah).toBe("dia");
   });
 
+  it("a headless browser says so in its User-Agent or among its brands", () => {
+    const at = (o: Options) => { const p = open(o); p.close(); return p.sent[0]!.at; };
+    expect(at({ userAgent: "Mozilla/5.0 HeadlessChrome/143.0.0.0" })).toBe(2);
+    // The brands stay when somebody changes the User-Agent.
+    expect(at({ userAgent: "Mozilla/5.0 Chrome/143.0.0.0", brands: ["Chromium", "HeadlessChrome"] })).toBe(2);
+    expect(at({ userAgent: "Mozilla/5.0 Chrome/143.0.0.0", brands: ["Chromium", "Google Chrome"] })).toBe(0);
+    expect(at({})).toBe(0);
+  });
+
   it("scrolling reads no layout, only sending does", () => {
     const page = open({ scrollHeight: 5000 });
     for (let y = 0; y <= 2100; y += 10) page.scroll(y);
     expect(page.layoutReads()).toBe(0);
     page.close();
     expect(page.sent[0]!.sd).toBe(50);
+  });
+
+  it("scroll depth is given in quarters, and only once somebody has scrolled", () => {
+    const depth = (y: number, scrollHeight: number) => { const p = open({ scrollHeight }); if (y) p.scroll(y); p.close(); return p.sent[0]!.sd; };
+    expect([0, 990, 1000, 2000, 3999, 5000].map((y) => depth(y, 5000))).toEqual([0, 0, 25, 50, 100, 100]);
+    expect(depth(0, 900)).toBe(0); // Shorter than the window: nothing to scroll.
+    expect(depth(5, 900)).toBe(0);
+  });
+
+  it("a page id is random, and one that the server accepts", () => {
+    const ids = Array.from({ length: 200 }, () => { const p = open(); p.close(); return p.sent[0]!.n; });
+    expect(new Set(ids).size).toBe(200);
+    for (const id of ids) expect(id).toMatch(/^[A-Za-z0-9_-]{6,32}$/);
   });
 
   it("falls back to fetch where sendBeacon is missing", () => {
