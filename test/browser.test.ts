@@ -119,7 +119,12 @@ for (const [name, launch] of Object.entries(engines)) {
       expect(view!.binding.tokenId).toBe(request.tokenId);
       expect(view!.net.visitorKey).toBe(request.net.visitorKey);
       // It says webdriver, so nobody takes it for a visitor with a mouse.
-      expect(labelEvents(events).map((l) => [l.label.label, l.label.confidence, describeVisitor(l).kind])).toEqual(Array(2).fill(["automation", "strong", "automation"]));
+      // Chromium's headless UA labels the initial HTTP request too; Firefox and WebKit reveal webdriver on the page event.
+      const labels = labelEvents(events).map((l) => [l.label.label, l.label.confidence, describeVisitor(l).kind]);
+      expect(labels).toEqual([
+        name === "chromium" ? ["automation", "strong", "automation"] : ["unknown", "weak", "unknown"],
+        ["automation", "strong", "automation"],
+      ]);
     });
 
     it("a visitor is known while the page is still open, and so is the first input", async () => {
