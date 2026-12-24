@@ -1,0 +1,57 @@
+name: Refresh crawler lists
+on:
+  schedule: [{ cron: "23 5 * * *" }]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # Runs code of our dependencies, so it cannot write to the repository.
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      changed: ${{ steps.diff.outputs.changed }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with: { node-version: 24, cache: npm }
+      - run: npm ci
+      # Keeps the old copy of a list that is unreachable or looks wrong, and writes all others.
+      - id: lists
+        run: npm run registry:update
+        continue-on-error: true
+      - run: npm test
+      - id: diff
+        run: git diff --quiet -- src/data || echo "changed=true" >> "$GITHUB_OUTPUT"
+      - if: steps.diff.outputs.changed == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with: { name: lists, path: src/data/ip-snapshot.json, retention-days: 1 }
+      - name: Report the lists that failed
+        if: steps.lists.outcome == 'failure'
+        run: echo "::warning::At least one vendor list was not refreshed. See the step above." && exit 1
+
+  propose:
+    needs: refresh
+    # Also when one list failed: the others are good.
+    if: always() && needs.refresh.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with: { name: lists, path: src/data }
+      - name: Open a pull request
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -C registry/refresh
+          git commit -m "chore: refresh crawler address lists" -- src/data/ip-snapshot.json
+          git push --force origin registry/refresh
+          gh pr view registry/refresh --json state -q .state | grep -q OPEN || gh pr create --fill --head registry/refresh

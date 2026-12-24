@@ -1,0 +1,6 @@
+{
+  "private": true,
+  "type": "module",
+  "scripts": { "start": "node server.js", "start:bun": "bun app.js", "start:deno": "deno serve -A app.js" },
+  "dependencies": { "@weelkit/agent-telemetry": "^0.1.0", "@hono/node-server": "^2.1.13", "hono": "^5.0.5" }
+}

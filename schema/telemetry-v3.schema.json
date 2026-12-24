@@ -1,0 +1,306 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://weelkit.com/schemas/agent-telemetry/v3.json",
+  "title": "Envelope",
+  "description": "One delivery of telemetry events, version 3.",
+  "$comment": "The single source of truth. src/schema.ts is generated from it (npm run schema). Rules: within version 3 only optional fields may be added and no field may change its meaning. Receivers must ignore unknown fields, treat unknown enum values as `unknown` or `other`, and validate each event on its own, so that one bad event never rejects a batch.",
+  "type": "object",
+  "required": ["v", "sentAt", "events"],
+  "properties": {
+    "v": { "const": 3 },
+    "sentAt": { "type": "string", "format": "date-time" },
+    "events": { "type": "array", "minItems": 1, "maxItems": 500, "items": { "$ref": "#/$defs/TelemetryEvent" } }
+  },
+  "$defs": {
+    "TelemetryEvent": { "oneOf": [{ "$ref": "#/$defs/RequestEvent" }, { "$ref": "#/$defs/PageEvent" }] },
+    "RequestEvent": {
+      "description": "One HTTP request, as the server saw it.",
+      "type": "object",
+      "required": ["v", "kind", "eventId", "ts", "site", "env", "sdk", "request", "tokenId", "client", "identity", "signature", "referral", "platform", "net", "hint"],
+      "properties": {
+        "v": { "const": 3 },
+        "kind": { "const": "request" },
+        "eventId": { "type": "string", "format": "uuid", "description": "UUIDv7. A retry sends the same id, so receivers can store each event once." },
+        "ts": { "type": "string", "format": "date-time", "description": "When the request was observed, UTC." },
+        "site": { "type": "string", "maxLength": 255 },
+        "env": { "$ref": "#/$defs/Env" },
+        "sdk": { "$ref": "#/$defs/SdkInfo" },
+        "request": { "$ref": "#/$defs/RequestInfo" },
+        "tokenId": { "type": ["string", "null"], "pattern": "^[A-Za-z0-9_-]{16}$", "description": "Id of the visit token sent with this response. Never the token itself." },
+        "client": { "$ref": "#/$defs/ClientInfo" },
+        "identity": { "oneOf": [{ "$ref": "#/$defs/Identity" }, { "type": "null" }], "description": "Who the sender says it is, and whether that was checked. Null when nobody was named." },
+        "uaClaim": { "type": "string", "maxLength": 128, "description": "Bot named in the User-Agent when `identity` came from somewhere else." },
+        "conflicts": { "type": "array", "items": { "$ref": "#/$defs/IdentityConflict" } },
+        "signature": { "oneOf": [{ "$ref": "#/$defs/SignatureEvidence" }, { "type": "null" }] },
+        "referral": { "oneOf": [{ "$ref": "#/$defs/Referral" }, { "type": "null" }], "description": "Set when an AI product sent this visitor." },
+        "platform": { "oneOf": [{ "$ref": "#/$defs/EdgeVerdict" }, { "type": "null" }] },
+        "mcp": { "$ref": "#/$defs/McpInfo" },
+        "net": { "$ref": "#/$defs/NetInfo" },
+        "hint": { "$ref": "#/$defs/Hint", "description": "The edge's own guess, made without the page event. Advisory: final labels come from `labelRequest` or your backend." },
+        "sampleRate": { "type": "number", "exclusiveMinimum": 0, "maximum": 1, "description": "Present only when events like this one are sampled. Divide counts by it." }
+      }
+    },
+    "PageEvent": {
+      "description": "A cumulative snapshot of one page instance, reported by the browser script. Keep the maximum of each measure per `page.instance`.",
+      "type": "object",
+      "required": ["v", "kind", "eventId", "ts", "site", "env", "sdk", "page", "binding", "net"],
+      "properties": {
+        "v": { "const": 3 },
+        "kind": { "const": "page" },
+        "eventId": { "type": "string", "format": "uuid" },
+        "ts": { "type": "string", "format": "date-time" },
+        "site": { "type": "string", "maxLength": 255 },
+        "env": { "$ref": "#/$defs/Env" },
+        "sdk": { "$ref": "#/$defs/SdkInfo" },
+        "page": { "$ref": "#/$defs/PageInfo" },
+        "binding": { "$ref": "#/$defs/Binding" },
+        "net": { "$ref": "#/$defs/NetInfo" }
+      }
+    },
+    "Env": { "enum": ["production", "preview", "development"] },
+    "SdkInfo": {
+      "type": "object",
+      "required": ["name", "v", "registry", "ipSnapshot"],
+      "properties": {
+        "name": { "type": "string" },
+        "v": { "type": "string" },
+        "registry": { "type": "string", "description": "Version of the bundled bot registry." },
+        "ipSnapshot": { "type": "string", "description": "Date of the bundled address lists." }
+      }
+    },
+    "Surface": {
+      "description": "What was asked for. Says nothing about who asked.",
+      "enum": ["html", "markdown", "llms_txt", "robots_txt", "sitemap", "feed", "pdf", "file", "mcp", "api", "well_known", "other"]
+    },
+    "Outcome": {
+      "description": "Whether this request can be a page view. Only `page` can.",
+      "enum": ["page", "resource", "redirect", "error", "probe", "embedded", "speculative"]
+    },
+    "RequestInfo": {
+      "type": "object",
+      "required": ["method", "path", "surface", "outcome", "status", "purpose"],
+      "properties": {
+        "method": { "enum": ["GET", "HEAD", "POST"] },
+        "path": { "type": "string", "maxLength": 1024, "description": "No query string. Emails, tokens and other secrets are replaced." },
+        "surface": { "$ref": "#/$defs/Surface" },
+        "outcome": { "$ref": "#/$defs/Outcome" },
+        "status": { "type": ["integer", "null"], "minimum": 100, "maximum": 599, "description": "Null when the adapter runs before the response exists (Next.js proxy). Never replace null with 200." },
+        "contentType": { "type": "string", "maxLength": 100, "description": "Type and subtype only." },
+        "dest": { "enum": ["document", "iframe", "empty", "other"] },
+        "purpose": { "enum": ["none", "prefetch", "prerender"] },
+        "revalidation": { "const": true, "description": "The client asked whether its cached copy is still current." }
+      }
+    },
+    "ClientKind": {
+      "description": "What kind of program sent the request, judged from its headers.",
+      "enum": ["browser", "automated_browser", "http_client", "unknown"]
+    },
+    "EvidenceTier": { "enum": ["hard", "strong", "weak"] },
+    "EvidenceCode": { "type": "string", "pattern": "^[a-z0-9_-]+:(hard|strong|weak)$", "x-ts": "`${string}:${EvidenceTier}`" },
+    "ClientInfo": {
+      "type": "object",
+      "required": ["kind", "evidence"],
+      "properties": {
+        "kind": { "$ref": "#/$defs/ClientKind" },
+        "evidence": { "type": "array", "items": { "$ref": "#/$defs/EvidenceCode" } },
+        "browser": {
+          "type": "object",
+          "required": ["family", "major"],
+          "properties": { "family": { "type": "string" }, "major": { "type": "integer" } }
+        },
+        "product": { "type": "string", "maxLength": 64, "description": "First product in the User-Agent that no known browser sends, with its major version. A hint for you, not a verdict: browsers inside apps and company browsers have one too." },
+        "ua": { "type": "string", "maxLength": 256, "description": "User-Agent of a program that names itself. Never sent when a person may be behind the request." }
+      }
+    },
+    "AgentClass": {
+      "enum": ["ai_user_fetch", "ai_agent", "ai_search_crawler", "ai_training_crawler", "search_crawler", "unfurler", "monitor", "feed_reader", "other_bot"]
+    },
+    "Hint": {
+      "x-ts": "AgentClass | \"mcp_client\" | \"browser_pending\" | \"not_a_view\" | \"automation\" | \"unknown\"",
+      "enum": ["ai_user_fetch", "ai_agent", "ai_search_crawler", "ai_training_crawler", "search_crawler", "unfurler", "monitor", "feed_reader", "other_bot", "mcp_client", "browser_pending", "not_a_view", "automation", "unknown"]
+    },
+    "Identity": {
+      "type": "object",
+      "required": ["name", "class", "status", "verifiable", "edgeCheck"],
+      "properties": {
+        "name": { "type": "string", "maxLength": 256 },
+        "operator": { "type": "string" },
+        "class": { "$ref": "#/$defs/AgentClass" },
+        "status": {
+          "enum": ["verified", "claimed", "mismatch"],
+          "description": "`verified`: proven. `claimed`: said, not proven. `mismatch`: a fresh list that its operator calls complete, or the platform, says it is someone else."
+        },
+        "verifiable": { "type": "boolean", "description": "A published address list exists for this name, so a backend can check `net.ip`." },
+        "edgeCheck": {
+          "type": "object",
+          "required": ["method", "result"],
+          "properties": {
+            "method": { "enum": ["none", "ip_snapshot", "signature", "platform"] },
+            "result": {
+              "enum": ["match", "miss", "no_coverage", "deferred", "invalid", "not_run"],
+              "description": "`no_coverage`: the address is not on the list, but the operator does not call that list complete, or the copy is too old to accuse anyone. `deferred`: a signature could not be checked yet."
+            },
+            "snapshotAgeSec": { "type": "integer", "minimum": 0 }
+          }
+        }
+      }
+    },
+    "IdentityConflict": {
+      "description": "Two sources disagreed about the sender.",
+      "enum": ["ua_vs_signature", "ua_vs_platform", "platform_vs_signature", "platform_impersonation_vs_signature", "platform_impersonation_vs_ip", "invalid_signature_vs_platform"]
+    },
+    "SignatureReason": {
+      "enum": ["incomplete-headers", "headers-too-large", "malformed", "malformed-signature", "malformed-signature-agent", "missing-tag", "missing-created-or-expires", "missing-keyid", "invalid-validity-window", "not-yet-valid", "expired", "algorithm-mismatch", "authority-not-covered", "signature-agent-not-covered", "signature-agent-mismatch", "too-many-components", "duplicate-component", "unsupported-component", "missing-component", "public-hosts-not-configured", "authority-not-ours", "signer-not-allowlisted", "directory-unavailable", "key-not-found", "signature-mismatch", "verifier-error"]
+    },
+    "SignatureEvidence": {
+      "description": "What the edge learned from a Web Bot Auth signature. One edge process cannot see a replay at another, so receivers should store `sigHash` until `expires` and treat a repeated `nonce` as a replay.",
+      "type": "object",
+      "required": ["outcome"],
+      "properties": {
+        "outcome": { "enum": ["verified", "invalid", "unverified"] },
+        "reason": { "$ref": "#/$defs/SignatureReason" },
+        "label": { "type": "string" },
+        "signer": { "type": "string", "description": "`Signature-Agent` URL without its query. A claim unless `outcome` is `verified`." },
+        "operator": { "type": "string" },
+        "platformSigner": { "type": "boolean", "description": "The signer hosts browsers for many customers, and the customer is unknown." },
+        "keyId": { "type": "string" },
+        "keyThumbprint": { "type": "string", "description": "RFC 7638 thumbprint of the key that verified the signature." },
+        "alg": { "const": "ed25519" },
+        "created": { "type": "integer" },
+        "expires": { "type": "integer" },
+        "nonce": { "type": "string" },
+        "coveredComponents": { "type": "array", "items": { "type": "string" } },
+        "authority": { "type": "string", "description": "The configured public host the signature was checked against." },
+        "sigHash": { "type": "string", "description": "base64url SHA-256 of the signature bytes." },
+        "keyset": { "enum": ["fresh", "stale"] },
+        "keysetFetchedAt": { "type": "integer" },
+        "proof": {
+          "type": "object",
+          "description": "Lets a backend finish a check the edge could not. Present only when no covered component can carry visitor data.",
+          "required": ["base", "signature"],
+          "properties": { "base": { "type": "string" }, "signature": { "type": "string" } }
+        }
+      }
+    },
+    "Referral": {
+      "type": "object",
+      "required": ["source", "via"],
+      "properties": {
+        "source": { "type": "string" },
+        "via": { "enum": ["referrer", "utm", "marker"], "description": "`marker` is a parameter the vendor adds itself, such as Google's `googsrc=ai-uk`." }
+      }
+    },
+    "EdgePlatform": { "enum": ["cloudflare", "vercel", "fastly", "cloudfront", "akamai", "netlify"] },
+    "TrustChannel": {
+      "description": "How a platform's facts reached this process. The channel decides what they may prove.",
+      "enum": ["in_process", "mtls", "attested_header", "private_network", "shared_secret", "platform_header", "source_ip", "none"]
+    },
+    "EdgeVerdict": {
+      "description": "What an edge platform reported about the request.",
+      "type": "object",
+      "required": ["platform", "channel"],
+      "properties": {
+        "platform": { "$ref": "#/$defs/EdgePlatform" },
+        "channel": { "$ref": "#/$defs/TrustChannel" },
+        "vouched": { "const": true, "description": "The operator confirmed that a client's own copy of these headers cannot reach the app." },
+        "clientIp": { "type": "string", "description": "Used inside the process. Never part of an event." },
+        "asn": { "type": "integer" },
+        "country": { "type": "string" },
+        "ja4": { "type": "string", "description": "TLS fingerprint. Sent only for bots, headless browsers and HTTP libraries, never for a possible person." },
+        "bot": {
+          "type": "object",
+          "required": ["status"],
+          "properties": {
+            "status": { "enum": ["verified", "claimed", "impersonation", "unverified"] },
+            "via": { "enum": ["signature", "ip_or_dns", "unspecified"] },
+            "name": { "type": "string", "description": "From the platform. Never copied from the User-Agent." },
+            "category": { "type": "string" }
+          }
+        },
+        "automation": {
+          "type": "object",
+          "properties": {
+            "score": { "type": "integer", "minimum": 1, "maximum": 99, "description": "Evidence only. Cloudflare documents 0 as \"not computed\", so it is never recorded." },
+            "class": { "type": "string" },
+            "corporateProxy": { "type": "boolean" },
+            "jsDetectionPassed": { "type": "boolean" }
+          }
+        }
+      }
+    },
+    "McpInfo": {
+      "type": "object",
+      "description": "JSON-RPC method and tool name. Never arguments.",
+      "properties": {
+        "method": { "type": "string", "maxLength": 64 },
+        "tool": { "type": "string", "maxLength": 128 },
+        "batch": { "type": "integer", "minimum": 1, "description": "Number of calls, when several were sent together." }
+      }
+    },
+    "NetInfo": {
+      "type": "object",
+      "properties": {
+        "country": { "type": "string" },
+        "asn": { "type": "integer" },
+        "visitorKey": { "type": "string", "pattern": "^k_[A-Za-z0-9_-]{11}$", "description": "Pseudonym that changes every UTC day: a keyed hash of address, User-Agent and site. Absent without a site secret, and when an identity is claimed." },
+        "ip": { "type": "string", "description": "Sent only when `identity.verifiable` is true, to check the claim. Do not store it." }
+      }
+    },
+    "Nav": { "enum": ["load", "reload", "back_forward", "bfcache", "prerender", "spa"] },
+    "PageInfo": {
+      "type": "object",
+      "required": ["instance", "seq", "path", "nav", "embedded", "visibleMs", "scrollPct", "interacted", "automation"],
+      "properties": {
+        "instance": { "type": "string", "pattern": "^[A-Za-z0-9_-]{6,32}$", "description": "Random id of this page view." },
+        "seq": { "type": "integer", "minimum": 0, "description": "0, 1, 2 and so on. Later snapshots include everything in earlier ones." },
+        "path": { "type": "string", "maxLength": 1024 },
+        "nav": { "$ref": "#/$defs/Nav" },
+        "embedded": { "type": "boolean", "description": "The page ran inside a frame." },
+        "referrerOrigin": { "type": "string" },
+        "utmSource": { "type": "string", "pattern": "^[a-z0-9._-]{1,64}$" },
+        "visibleMs": { "enum": [0, 1000, 3000, 10000, 30000, 60000, 180000, 600000], "description": "Time on screen, rounded down to one of these steps." },
+        "scrollPct": { "enum": [0, 25, 50, 75, 100] },
+        "interacted": { "type": "boolean", "description": "At least one trusted click, tap, key press or wheel event. Which one is never recorded. `false` proves nothing about a visitor." },
+        "automation": { "type": "integer", "minimum": 0, "maximum": 7, "description": "Bit 0: `navigator.webdriver`. Bit 1: headless brand in the script's User-Agent. Bit 2: the request that delivered this event names a bot, a headless browser or an HTTP library." },
+        "aiBrowser": { "type": "string", "maxLength": 32 },
+        "cached": { "const": true, "description": "The browser showed a copy that it had kept itself. The visit token in such a copy is never sent, because it would recognise the visitor like a cookie." }
+      }
+    },
+    "Binding": {
+      "description": "What the visit token proved when the snapshot arrived. It carries the edge's own evidence, so a page event can be labelled without its request event.",
+      "type": "object",
+      "required": ["status"],
+      "properties": {
+        "status": {
+          "enum": ["ok", "expired", "bad", "absent", "unchecked"],
+          "description": "`expired`: genuine, over 48 hours old, as on a page that a CDN has kept for days. `bad`: not issued by this site. `absent`: none was sent. `unchecked`: no site secret is configured."
+        },
+        "tokenId": { "type": "string", "pattern": "^[A-Za-z0-9_-]{16}$", "description": "Same as in the request event. Left out when the token has expired." },
+        "ageSec": { "type": "integer", "minimum": 0, "description": "Rounded down to whole days when the token has expired." },
+        "edgeKind": { "enum": ["browser", "automated", "unknown"], "description": "What the server thought of the client that received the token." },
+        "speculative": { "type": "boolean", "description": "The page was prefetched or prerendered before it was opened." },
+        "statusUnknown": { "type": "boolean" },
+        "errorPage": { "type": "boolean", "description": "The page was an error page." },
+        "samePath": { "type": "boolean" },
+        "sameClient": { "type": "boolean", "description": "Absent when the visitor's address is unknown. False is not suspicious on its own: phones change networks." }
+      }
+    },
+    "IngestResponse": {
+      "description": "What a receiver should answer with status 200.",
+      "type": "object",
+      "required": ["accepted", "duplicates", "rejected"],
+      "properties": {
+        "accepted": { "type": "integer" },
+        "duplicates": { "type": "integer" },
+        "rejected": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["index", "code"],
+            "properties": { "index": { "type": "integer" }, "eventId": { "type": "string" }, "code": { "type": "string" } }
+          }
+        }
+      }
+    }
+  }
+}

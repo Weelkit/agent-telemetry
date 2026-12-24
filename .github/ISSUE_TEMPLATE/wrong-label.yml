@@ -1,0 +1,15 @@
+name: Wrong label
+description: A visitor got a label that is wrong, above all a person who was taken for automation
+labels: [label]
+body:
+  - type: textarea
+    attributes:
+      label: Output of `npx @weelkit/agent-telemetry explain`, or the event
+      description: Remove addresses, `visitorKey` and anything else that points to a person.
+      render: json
+    validations: { required: true }
+  - type: input
+    attributes:
+      label: Who or what was it really?
+      placeholder: Safari 14 on an iPhone 8, with VoiceOver
+    validations: { required: true }

@@ -1,0 +1,7 @@
+{
+  "private": true,
+  "type": "module",
+  "scripts": { "dev": "astro dev", "build": "astro build", "start": "astro preview" },
+  "dependencies": { "@weelkit/agent-telemetry": "^0.1.0", "@astrojs/cloudflare": "^15.0.0", "astro": "^7.5.3" },
+  "devDependencies": { "cf": "^1.3.0" }
+}

@@ -1,0 +1,318 @@
+[
+  { "page": "https://answers.netlify.com/t/cant-get-open-graph-previews-working-in-imessage-with-netlify-prerendering/87487", "list": null, "bots": [
+    ["Apple link preview", "unfurler", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_11_1) AppleWebKit/601.2.4 (KHTML, like Gecko) Version/9.0.1 Safari/601.2.4 facebookexternalhit/1.1 Facebot Twitterbot/1.0", "printed"]
+  ] },
+  { "page": "https://knownagents.com/agents/telegrambot", "list": null, "bots": [
+    ["TelegramBot", "unfurler", "TelegramBot (like TwitterBot)", "printed"]
+  ] },
+  { "page": "https://feedly.com/fetcher.html", "list": null, "bots": [
+    ["Feedly", "feed_reader", "Feedly/1.0 (+http://www.feedly.com/fetcher.html; like FeedFetcher-Google)", "built"]
+  ] },
+  { "page": "https://raw.githubusercontent.com/FreshRSS/FreshRSS/edge/constants.php", "list": null, "bots": [
+    ["FreshRSS", "feed_reader", "FreshRSS/1.11.2 (Linux; https://freshrss.org) like Googlebot", "built"]
+  ] },
+  { "page": "https://learn.microsoft.com/en-us/advertising/hotel-feed/create-hotel-feed", "list": null, "bots": [
+    ["AdIdxBot", "other_bot", "Mozilla/5.0 (compatible; adidxbot/2.0; +http://www.bing.com/bingbot.htm)", "built"]
+  ] },
+  { "page": "https://developers.openai.com/api/docs/bots", "list": "https://openai.com/searchbot.json", "bots": [
+    ["OAI-SearchBot", "ai_search_crawler", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36; compatible; OAI-SearchBot/1.4; +https://openai.com/searchbot", "printed"]
+  ] },
+  { "page": "https://developers.openai.com/api/docs/bots", "list": "https://openai.com/chatgpt-user.json", "bots": [
+    ["ChatGPT-User", "ai_user_fetch", "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; ChatGPT-User/1.0; +https://openai.com/bot", "printed"]
+  ] },
+  { "page": "https://developers.openai.com/api/docs/bots", "list": "https://openai.com/gptbot.json", "bots": [
+    ["GPTBot", "ai_training_crawler", "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; GPTBot/1.4; +https://openai.com/gptbot", "printed"]
+  ] },
+  { "page": "https://developers.openai.com/api/docs/bots", "list": "https://openai.com/adsbot.json", "bots": [
+    ["OAI-AdsBot", "other_bot", "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; OAI-AdsBot/1.0; +https://openai.com/adsbot", "printed"]
+  ] },
+  { "page": "https://claude.com/.well-known/sail", "list": "https://claude.com/.well-known/sail", "bots": [
+    ["Claude-Agent", "ai_agent", "Mozilla/5.0 (compatible; Claude-Agent/1.0)", "built"],
+    ["Claude-User", "ai_user_fetch", "Mozilla/5.0 (compatible; Claude-User/1.0)", "built"],
+    ["Claude-SearchBot", "ai_search_crawler", "Mozilla/5.0 (compatible; Claude-SearchBot/1.0)", "built"],
+    ["ClaudeBot", "ai_training_crawler", "Mozilla/5.0 (compatible; ClaudeBot/1.0)", "built"]
+  ] },
+  { "page": "https://code.claude.com/docs/en/tools-reference", "list": null, "bots": [
+    ["Claude Code", "ai_agent", "Claude-User (claude-code/2.1.354; +https://support.anthropic.com/)", "built"]
+  ] },
+  { "page": "https://docs.perplexity.ai/guides/bots", "list": "https://www.perplexity.ai/perplexity-user.json", "bots": [
+    ["Perplexity-User", "ai_user_fetch", "Mozilla/5.0 (compatible; Perplexity-User/1.0; +https://perplexity.ai/perplexity-user)", "printed"]
+  ] },
+  { "page": "https://docs.perplexity.ai/guides/bots", "list": "https://www.perplexity.ai/perplexitybot.json", "bots": [
+    ["PerplexityBot", "ai_search_crawler", "Mozilla/5.0 (compatible; PerplexityBot/1.0; +https://perplexity.ai/perplexitybot)", "printed"]
+  ] },
+  { "page": "https://developers.google.com/crawling/docs/crawlers-fetchers/google-user-triggered-fetchers", "list": "https://developers.google.com/static/crawling/ipranges/user-triggered-agents.json", "bots": [
+    ["Google-Agent", "ai_agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko; compatible; Google-Agent; +https://developers.google.com/crawling/docs/crawlers-fetchers/google-agent) Chrome/W.X.Y.Z Safari/537.36", "printed"]
+  ] },
+  { "page": "https://developers.google.com/crawling/docs/crawlers-fetchers/google-user-triggered-fetchers", "list": "https://developers.google.com/static/crawling/ipranges/user-triggered-fetchers-google.json", "bots": [
+    ["Google-GeminiNotebook", "ai_user_fetch", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36 (compatible; Google-GeminiNotebook; +https://developers.google.com/crawling/docs/crawlers-fetchers/google-gemininotebook)", "printed"],
+    ["Google-Read-Aloud", "other_bot", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36 (compatible; Google-Read-Aloud; +https://support.google.com/webmasters/answer/1061943)", "printed"],
+    ["FeedFetcher-Google", "feed_reader", "FeedFetcher-Google; (+http://www.google.com/feedfetcher.html)", "printed"],
+    ["APIs-Google", "other_bot", "APIs-Google; (+https://developers.google.com/webmasters/APIs-Google.html)", "printed"],
+    ["Google-CWS", "other_bot", "Mozilla/5.0 (compatible; Google-CWS)", "printed"],
+    ["GoogleImageProxy", "other_bot", "Mozilla/5.0 (Windows NT 5.1; rv:11.0) Gecko Firefox/11.0 (via ggpht.com GoogleImageProxy)", "printed"],
+    ["Google-Lens", "other_bot", "Google-Lens", "printed"],
+    ["GoogleMessages", "unfurler", "GoogleMessages", "printed"],
+    ["Google-Pinpoint", "other_bot", "Google-Pinpoint", "printed"],
+    ["GoogleProducer", "other_bot", "GoogleProducer; (+https://developers.google.com/search/docs/crawling-indexing/google-producer)", "printed"],
+    ["Google-Site-Verification", "other_bot", "Mozilla/5.0 (compatible; Google-Site-Verification/1.0)", "printed"],
+    ["Google Web Preview", "other_bot", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko; Google Web Preview) Chrome/W.X.Y.Z Safari/537.36", "printed"],
+    ["PageSpeed Insights", "other_bot", "Mozilla/5.0 (Linux; Android 11; moto g power (2022)) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Mobile Safari/537.36 Chrome-Lighthouse", "printed"]
+  ] },
+  { "page": "https://github.com/google-gemini/gemini-cli/blob/main/packages/core/src/tools/web-fetch.ts", "list": null, "bots": [
+    ["Google-Gemini-CLI", "ai_agent", "Mozilla/5.0 (compatible; Google-Gemini-CLI/1.0; +https://github.com/google-gemini/gemini-cli)", "built"]
+  ] },
+  { "page": "https://developers.google.com/crawling/docs/crawlers-fetchers/google-common-crawlers", "list": "https://developers.google.com/static/crawling/ipranges/common-crawlers.json", "bots": [
+    ["Google-CloudVertexBot", "ai_search_crawler", "Google-CloudVertexBot", "printed"],
+    ["Google-InspectionTool", "other_bot", "Mozilla/5.0 (Linux; Android 6.0.1; Nexus 5X Build/MMB29P) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Mobile Safari/537.36 (compatible; Google-InspectionTool/1.0)", "printed"],
+    ["GoogleOther", "other_bot", "GoogleOther-Image/1.0", "printed"],
+    ["Googlebot", "search_crawler", "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)", "printed"]
+  ] },
+  { "page": "https://developers.google.com/crawling/docs/crawlers-fetchers/google-special-case-crawlers", "list": "https://developers.google.com/static/crawling/ipranges/special-crawlers.json", "bots": [
+    ["Storebot-Google", "other_bot", "Mozilla/5.0 (X11; Linux x86_64; Storebot-Google/1.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/W.X.Y.Z Safari/537.36", "printed"],
+    ["AdsBot-Google", "other_bot", "AdsBot-Google (+http://www.google.com/adsbot.html)", "printed"],
+    ["Mediapartners-Google", "other_bot", "Mediapartners-Google", "printed"],
+    ["Google-Safety", "other_bot", "Google-Safety", "printed"],
+    ["Google-analytics-postbacks", "other_bot", "Google-analytics-postbacks", "printed"],
+    ["Google-Calendar-Importer", "other_bot", "Google-Calendar-Importer", "printed"],
+    ["GoogleDocs", "other_bot", "Mozilla/5.0 (compatible; GoogleDocs; apps-spreadsheets; +http://docs.google.com)", "printed"],
+    ["Google-Edu", "other_bot", "Google-Edu", "printed"],
+    ["pageburst", "other_bot", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko; compatible; pageburst) Chrome/W.X.Y.Z Safari/537.36", "printed"],
+    ["PlayStore-Google", "other_bot", "PlayStore-Google", "printed"]
+  ] },
+  { "page": "https://developers.google.com/crawling/docs/crawlers-fetchers/google-user-triggered-fetchers", "list": null, "bots": [
+    ["Google-Cloud-Tasks", "other_bot", "Google-Cloud-Tasks", "printed"],
+    ["AppEngine-Google", "other_bot", "AppEngine-Google; (+http://code.google.com/appengine; appid: APPID)", "printed"],
+    ["Google-Apps-Script", "other_bot", "Mozilla/5.0 (compatible; Google-Apps-Script; beanserver; +https://script.google.com; id: SCRIPT_ID)", "printed"]
+  ] },
+  { "page": "https://knownagents.com/agents/gemini-deep-research", "list": null, "bots": [
+    ["Gemini-Deep-Research", "other_bot", "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; Gemini-Deep-Research; +https://gemini.google/overview/deep-research/) Chrome/135.0.0.0 Safari/537.36", "printed"]
+  ] },
+  { "page": "https://exa.ai/docs/admin/crawlers", "list": null, "bots": [
+    ["ExaSearchBot", "ai_search_crawler", "Mozilla/5.0 (compatible; ExaSearchBot/1.0; +https://crawler.exa.ai/)", "printed"],
+    ["ExaUser", "ai_user_fetch", "Mozilla/5.0 (compatible; ExaUser/1.0; +https://exauser.crawler.exa.ai)", "printed"],
+    ["ExaConnect", "other_bot", "Mozilla/5.0 (compatible; ExaConnect/1.0; +https://exaconnect.crawler.exa.ai)", "printed"]
+  ] },
+  { "page": "https://support.apple.com/en-us/119829", "list": "https://search.developer.apple.com/applebot.json", "bots": [
+    ["Applebot", "search_crawler", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15 (Applebot/0.1; +http://www.apple.com/go/applebot)", "printed"]
+  ] },
+  { "page": "https://www.bing.com/webmasters/help/which-crawlers-does-bing-use-8c184ec0", "list": "https://www.bing.com/toolbox/bingbot.json", "bots": [
+    ["Bingbot", "search_crawler", "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; bingbot/2.0; +http://www.bing.com/bingbot.htm) Chrome/143.0.0.0 Safari/537.36", "built"]
+  ] },
+  { "page": "https://docs.mistral.ai/robots", "list": "https://mistral.ai/mistralai-user-ips.json", "bots": [
+    ["MistralAI-User", "ai_user_fetch", "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; MistralAI-User/1.0; +https://docs.mistral.ai/robots)", "printed"]
+  ] },
+  { "page": "https://docs.mistral.ai/robots", "list": "https://mistral.ai/mistralai-index-ips.json", "bots": [
+    ["MistralAI-Index", "ai_search_crawler", "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; MistralAI-Index/1.0; +https://docs.mistral.ai/robots)", "printed"]
+  ] },
+  { "page": "https://docs.mistral.ai/robots", "list": null, "bots": [
+    ["MistralAI-Training", "ai_training_crawler", "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; MistralAI-Training/1.0; +https://docs.mistral.ai/robots)", "printed"]
+  ] },
+  { "page": "https://duckduckgo.com/duckduckgo-help-pages/results/duckassistbot", "list": "https://duckduckgo.com/duckassistbot.json", "bots": [
+    ["DuckAssistBot", "ai_user_fetch", "DuckAssistBot/1.2; (+http://duckduckgo.com/duckassistbot.html)", "printed"]
+  ] },
+  { "page": "https://duckduckgo.com/duckduckgo-help-pages/results/duckduckbot", "list": "https://duckduckgo.com/duckduckbot.json", "bots": [
+    ["DuckDuckBot", "search_crawler", "DuckDuckBot/1.1; (+http://duckduckgo.com/duckduckbot.html)", "printed"]
+  ] },
+  { "page": "https://developers.facebook.com/docs/sharing/webmasters/web-crawlers/", "list": null, "bots": [
+    ["Meta-ExternalFetcher", "ai_user_fetch", "meta-externalfetcher/1.1", "printed"],
+    ["Meta-ExternalAgent", "ai_training_crawler", "meta-externalagent/1.1", "printed"],
+    ["meta-webindexer", "ai_search_crawler", "meta-webindexer/1.1", "printed"],
+    ["meta-externalads", "other_bot", "meta-externalads/1.1", "printed"],
+    ["facebookexternalhit", "unfurler", "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)", "printed"]
+  ] },
+  { "page": "https://developer.amazon.com/amazonbot", "list": "https://amzndevresources.com/amazonbot/amznuser-ip-addresses.json", "bots": [
+    ["Amzn-User", "ai_user_fetch", "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; Amzn-User/0.1) Chrome/143.0.0.0 Safari/537.36", "printed"]
+  ] },
+  { "page": "https://developer.amazon.com/amazonbot", "list": "https://amzndevresources.com/amazonbot/searchbot-ip-addresses.json", "bots": [
+    ["Amzn-SearchBot", "ai_search_crawler", "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; Amzn-SearchBot/0.1) Chrome/143.0.0.0 Safari/537.36", "printed"]
+  ] },
+  { "page": "https://developer.amazon.com/amazonbot", "list": "https://amzndevresources.com/amazonbot/amazonbot-ip-addresses.json", "bots": [
+    ["Amazonbot", "ai_training_crawler", "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; Amazonbot/0.1) Chrome/143.0.0.0 Safari/537.36", "printed"]
+  ] },
+  { "page": "https://commoncrawl.org/ccbot", "list": "https://index.commoncrawl.org/ccbot.json", "bots": [
+    ["CCBot", "ai_training_crawler", "Mozilla/5.0 (compatible; CCBot/1.0)", "built"]
+  ] },
+  { "page": "https://developers.cloudflare.com/browser-run/reference/automatic-request-headers/", "list": null, "bots": [
+    ["CloudflareBrowserRenderingCrawler", "other_bot", "Mozilla/5.0 (compatible; CloudflareBrowserRenderingCrawler/1.0)", "built"]
+  ] },
+  { "page": "https://parallel.ai/parallel-web-systems-bots", "list": "https://docs.parallel.ai/resources/shapbot.json", "bots": [
+    ["ShapBot", "ai_search_crawler", "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; ShapBot/0.1.0", "printed"]
+  ] },
+  { "page": "https://parallel.ai/parallel-web-systems-bots", "list": null, "bots": [
+    ["Shap-User", "ai_user_fetch", "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; Shap-User/0.1.0", "printed"]
+  ] },
+  { "page": "https://www.linkup.so/bot", "list": "https://www.linkup.so/linkupbot-ips.txt", "bots": [
+    ["LinkupBot", "ai_search_crawler", "LinkupBot/1.0 (LinkupBot for web indexing; https://www.linkup.so/bot; bot@linkup.so)", "printed"]
+  ] },
+  { "page": "https://www.linkup.so/bot", "list": "https://www.linkup.so/linkup-user-ips.txt", "bots": [
+    ["Linkup-User", "ai_user_fetch", "Linkup-User/1.0 (+https://www.linkup.so/bot; bot@linkup.so)", "printed"]
+  ] },
+  { "page": "https://www.firecrawl.dev/bot", "list": null, "bots": [
+    ["FirecrawlAgent", "ai_user_fetch", "Mozilla/5.0 (compatible; FirecrawlAgent/1.0; +https://firecrawl.dev/bot)", "printed"]
+  ] },
+  { "page": "https://www.kernel.sh/docs/bots.md", "list": null, "bots": [
+    ["KernelSearchBot", "ai_search_crawler", "KernelSearchBot", "built"]
+  ] },
+  { "page": "https://knownagents.com/agents/bytespider", "list": null, "bots": [
+    ["Bytespider", "other_bot", "Mozilla/5.0 (compatible; Bytespider; spider-feedback@bytedance.com) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/70.0.0.0 Safari/537.36", "printed"]
+  ] },
+  { "page": "https://allenai.org/crawler", "list": null, "bots": [
+    ["AI2Bot", "ai_training_crawler", "Mozilla/5.0 (compatible) AI2Bot (+https://www.allenai.org/crawler)", "printed"]
+  ] },
+  { "page": "https://knownagents.com/agents/deepseekbot", "list": null, "bots": [
+    ["DeepSeekBot", "other_bot", "Mozilla/5.0 (compatible; DeepSeekBot/1.0; +https://www.deepseek.com/bot)", "printed"]
+  ] },
+  { "page": "https://knownagents.com/agents/grokbot", "list": null, "bots": [
+    ["GrokBot", "other_bot", "Mozilla/5.0 (compatible; GrokBot/1.0; +https://x.ai/)", "printed"]
+  ] },
+  { "page": "https://knownagents.com/agents/cohere-ai", "list": null, "bots": [
+    ["cohere-ai", "other_bot", "Mozilla/5.0 (compatible; cohere-ai; +https://cohere.com/crawler)", "printed"]
+  ] },
+  { "page": "https://knownagents.com/agents/manus-user", "list": null, "bots": [
+    ["Manus-User", "other_bot", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36; Manus-User/1.0", "printed"]
+  ] },
+  { "page": "https://kagi.com/bot", "list": null, "bots": [
+    ["Kagibot", "search_crawler", "Mozilla/5.0 (compatible; Kagibot/1.0; +https://kagi.com/bot)", "printed"]
+  ] },
+  { "page": "https://o-seznam.cz/napoveda/vyhledavani/en/seznambot-crawler/", "list": "https://search.seznam.cz/ipranges/seznambot.json", "bots": [
+    ["SeznamBot", "search_crawler", "Mozilla/5.0 (compatible; SeznamBot/4.0; +https://o-seznam.cz/napoveda/vyhledavani/en/seznambot-crawler/)", "printed"]
+  ] },
+  { "page": "https://you.com/docs/youbot", "list": null, "bots": [
+    ["YouBot", "ai_search_crawler", "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; YouBot/1.0; +https://docs.you.com/youbot; env:prod) Chrome/X.X.X.X Safari/537.36", "printed"]
+  ] },
+  { "page": "https://raw.githubusercontent.com/aws/nova-act/main/src/nova_act/tools/browser/default/playwright.py", "list": null, "bots": [
+    ["NovaAct", "ai_agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36 Agent-NovaAct/0.9", "built"]
+  ] },
+  { "page": "https://cognition.com/legal/bot-policy", "list": "https://cognition.com/cogbot.json", "bots": [
+    ["CogBot", "ai_training_crawler", "CogBot", "printed"]
+  ] },
+  { "page": "https://cognition.com/legal/bot-policy", "list": null, "bots": [
+    ["Devin", "ai_user_fetch", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36; Devin/1.0; +devin.ai", "collected"]
+  ] },
+  { "page": "https://github.com/browser-use/browser-use", "list": null, "bots": [
+    ["Browser Use", "ai_agent", "Browser-Use/0.9", "built"]
+  ] },
+  { "page": "https://github.com/Skyvern-AI/skyvern", "list": null, "bots": [
+    ["Skyvern", "ai_agent", "Skyvern/1.0", "built"]
+  ] },
+  { "page": "https://help.yahoo.com/kb/SLN22600.html", "list": "https://s.yimg.com/bo/crawling/ipranges/common-crawlers.json", "bots": [
+    ["Yahoo! Slurp", "search_crawler", "Mozilla/5.0 (compatible; Yahoo! Slurp; http://help.yahoo.com/help/us/ysearch/slurp)", "printed"]
+  ] },
+  { "page": "https://yandex.com/support/webmaster/en/robot-workings/check-yandex-robots", "list": null, "bots": [
+    ["YandexBot", "search_crawler", "Mozilla/5.0 (compatible; YandexBot/3.0; +http://yandex.com/bots)", "printed"],
+    ["Yandex robots", "other_bot", "Mozilla/5.0 (compatible; YandexImages/3.0; +http://yandex.com/bots)", "printed"]
+  ] },
+  { "page": "https://help.baidu.com/question?prod_id=99&class=0&id=3001", "list": null, "bots": [
+    ["Baiduspider", "search_crawler", "Mozilla/5.0 (compatible; Baiduspider/2.0; +http://www.baidu.com/search/spider.html)", "built"]
+  ] },
+  { "page": "https://webmaster.petalsearch.com/site/petalbot", "list": null, "bots": [
+    ["PetalBot", "search_crawler", "Mozilla/5.0 (compatible;PetalBot;+https://webmaster.petalsearch.com/site/petalbot)", "collected"]
+  ] },
+  { "page": "https://github.com/internetarchive/heritrix3/wiki", "list": null, "bots": [
+    ["archive.org_bot", "other_bot", "Mozilla/5.0 (compatible; archive.org_bot; Wayback Machine Live Record; +http://archive.org/details/archive.org_bot)", "built"]
+  ] },
+  { "page": "https://ahrefs.com/robot", "list": "https://api.ahrefs.com/v3/public/crawler-ip-ranges", "bots": [
+    ["AhrefsBot", "other_bot", "Mozilla/5.0 (compatible; AhrefsBot/7.0; +http://ahrefs.com/robot/)", "printed"],
+    ["AhrefsSiteAudit", "other_bot", "Mozilla/5.0 (compatible; AhrefsSiteAudit/6.1; +http://ahrefs.com/robot/site-audit)", "printed"]
+  ] },
+  { "page": "https://www.semrush.com/bot/", "list": null, "bots": [
+    ["SemrushBot", "other_bot", "Mozilla/5.0 (compatible; SemrushBot-SI/0.97; +http://www.semrush.com/bot.html)", "built"]
+  ] },
+  { "page": "https://mj12bot.com/", "list": null, "bots": [
+    ["MJ12bot", "other_bot", "Mozilla/5.0 (compatible; MJ12bot/v1.4.8; http://mj12bot.com/)", "built"]
+  ] },
+  { "page": "https://moz.com/help/moz-procedures/crawlers/dotbot", "list": null, "bots": [
+    ["DotBot", "other_bot", "Mozilla/5.0 (compatible; DotBot/1.1; http://www.opensiteexplorer.org/dotbot, help@moz.com)", "built"]
+  ] },
+  { "page": "https://api.slack.com/robots", "list": null, "bots": [
+    ["Slackbot", "unfurler", "Slackbot-LinkExpanding 1.0 (+https://api.slack.com/robots)", "printed"]
+  ] },
+  { "page": "https://docs.discord.com/developers/link-previews/component-embeds", "list": null, "bots": [
+    ["Discordbot", "unfurler", "Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)", "printed"]
+  ] },
+  { "page": "https://web.archive.org/web/20260101000233/https://developer.x.com/en/docs/x-for-websites/cards/guides/getting-started", "list": null, "bots": [
+    ["Twitterbot", "unfurler", "Twitterbot/1.0", "printed"]
+  ] },
+  { "page": "https://www.linkedin.com/robots.txt", "list": null, "bots": [
+    ["LinkedInBot", "unfurler", "LinkedInBot/1.0 (compatible; Mozilla/5.0; Apache-HttpClient +http://www.linkedin.com)", "built"]
+  ] },
+  { "page": "https://raw.githubusercontent.com/signalapp/Signal-Android/main/app/src/main/java/org/thoughtcrime/securesms/linkpreview/LinkPreviewRepository.java", "list": null, "bots": [
+    ["Signal", "unfurler", "WhatsApp/2", "printed"]
+  ] },
+  { "page": "https://developers.facebook.com/documentation/business-messaging/whatsapp/link-previews", "list": null, "bots": [
+    ["WhatsApp", "unfurler", "WhatsApp/2.22.20.72 A", "printed"]
+  ] },
+  { "page": "https://techcommunity.microsoft.com/discussions/microsoft-security/phishing-simulator-report-showing-bots---what-are-they/1680172", "list": null, "bots": [
+    ["SkypeUriPreview", "unfurler", "Mozilla/5.0 (Windows NT 6.1; WOW64) SkypeUriPreview Preview/0.5", "printed"]
+  ] },
+  { "page": "https://help.pinterest.com/en/business/article/pinterest-crawler", "list": null, "bots": [
+    ["Pinterestbot", "other_bot", "Mozilla/5.0 (compatible; Pinterestbot/1.0; +https://www.pinterest.com/bot.html)", "printed"]
+  ] },
+  { "page": "https://raw.githubusercontent.com/reddit-archive/reddit/master/r2/example.ini", "list": null, "bots": [
+    ["redditbot", "unfurler", "Mozilla/5.0 (compatible; redditbot/1.0; +http://www.reddit.com/feedback)", "printed"]
+  ] },
+  { "page": "https://docs.embed.ly/reference/faq", "list": null, "bots": [
+    ["Embedly", "unfurler", "Mozilla/5.0 (compatible; Embedly/0.2; +http://support.embed.ly/)", "printed"]
+  ] },
+  { "page": "https://iframely.com/docs/about", "list": null, "bots": [
+    ["Iframely", "unfurler", "Iframely/1.3.1 (+https://iframely.com/docs/about)", "printed"]
+  ] },
+  { "page": "https://raw.githubusercontent.com/mastodon/mastodon/main/lib/mastodon/version.rb", "list": null, "bots": [
+    ["Mastodon", "unfurler", "Mastodon/4.5.0 (http.rb/5.3.1; +https://mastodon.example/)", "built"]
+  ] },
+  { "page": "https://help.uptimerobot.com/en/articles/11358489-what-is-the-uptimerobot-user-agent-string", "list": null, "bots": [
+    ["UptimeRobot", "monitor", "Mozilla/5.0+(compatible; UptimeRobot/2.0; http://www.uptimerobot.com/)", "printed"]
+  ] },
+  { "page": "https://betterstack.com/docs/uptime/frequently-asked-questions/", "list": null, "bots": [
+    ["Better Stack", "monitor", "Better Uptime Bot Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/74.0.3729.169 Safari/537.36", "printed"]
+  ] },
+  { "page": "https://documentation.solarwinds.com/en/success_center/pingdom/content/topics/google-analytics-and-pingdom.htm", "list": null, "bots": [
+    ["Pingdom", "monitor", "Pingdom.com_bot_version_1.4_(http://www.pingdom.com/)", "built"]
+  ] },
+  { "page": "https://docs.datadoghq.com/synthetics/guide/identify_synthetics_bots/", "list": null, "bots": [
+    ["Datadog", "monitor", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.7204.168 Safari/537.36 DatadogSynthetics", "built"]
+  ] },
+  { "page": "https://www.statuscake.com/kb/knowledge-base/testing-websites-using-incapsula/", "list": null, "bots": [
+    ["StatusCake", "monitor", "Mozilla/5.0 (Windows NT 6.2; WOW64) AppleWebKit/537.4 (KHTML, like Gecko) Chrome/98 Safari/537.4 (StatusCake)", "printed"]
+  ] },
+  { "page": "https://support.site24x7.com/portal/en/kb/articles/which-web-browser-is-used-by-web-application-real-browser-monitor-to-perform-monitoring-of-my-recorded-web-transactions", "list": null, "bots": [
+    ["Site24x7", "monitor", "Mozilla/5.0 (Windows NT 6.1; WOW64; rv:45.0.247) Gecko/20100101 Firefox/83.0 Site24x7", "built"]
+  ] },
+  { "page": "https://www.checklyhq.com/docs/platform/allowlisting-traffic/", "list": null, "bots": [
+    ["Checkly", "monitor", "Checkly/1.0 (https://www.checklyhq.com)", "printed"]
+  ] },
+  { "page": "https://raw.githubusercontent.com/kubernetes/kubernetes/master/pkg/probe/http/http_test.go", "list": null, "bots": [
+    ["Kubernetes probe", "monitor", "kube-probe/1.34", "built"]
+  ] },
+  { "page": "https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-troubleshooting.html", "list": null, "bots": [
+    ["AWS load balancer", "monitor", "ELB-HealthChecker/2.0", "printed"]
+  ] },
+  { "page": "https://docs.cloud.google.com/apigee/docs/api-platform/debug/health-check", "list": null, "bots": [
+    ["Google Cloud health check", "monitor", "GoogleHC", "printed"]
+  ] },
+  { "page": "https://repost.aws/knowledge-center/route-53-fix-unwanted-health-checks", "list": null, "bots": [
+    ["Route 53 health check", "monitor", "Amazon-Route53-Health-Check-Service (ref 00000000-0000-0000-0000-000000000000; report http://amzn.to/1vsZADi)", "built"]
+  ] },
+  { "page": "https://raw.githubusercontent.com/hashicorp/consul/main/agent/checks/check.go", "list": null, "bots": [
+    ["Consul", "monitor", "Consul Health Check", "printed"]
+  ] },
+  { "page": "https://raw.githubusercontent.com/feedbin/feedbin/main/app/jobs/feed_crawler/downloader.rb", "list": null, "bots": [
+    ["Feedbin", "feed_reader", "Feedbin feed-id:2005098 - 2 subscribers", "built"]
+  ] },
+  { "page": "https://www.inoreader.com/feed-fetcher", "list": null, "bots": [
+    ["Inoreader", "feed_reader", "Inoreader/1.0 (+http://www.inoreader.com/feed-fetcher; 3 subscribers; )", "printed"]
+  ] },
+  { "page": "https://raw.githubusercontent.com/samuelclay/NewsBlur/main/apps/rss_feeds/models.py", "list": null, "bots": [
+    ["NewsBlur", "feed_reader", "NewsBlur Feed Fetcher - 1 subscriber - http://www.newsblur.com/site/0000000/webpage", "built"]
+  ] },
+  { "page": "https://raw.githubusercontent.com/miniflux/v2/main/internal/config/config.go", "list": null, "bots": [
+    ["Miniflux", "feed_reader", "Mozilla/5.0 (compatible; Miniflux/2.2.0; +https://miniflux.app)", "built"]
+  ] },
+  { "page": "https://raw.githubusercontent.com/Ranchero-Software/NetNewsWire/main/Mac/Resources/Info.plist", "list": null, "bots": [
+    ["NetNewsWire", "feed_reader", "NetNewsWire (RSS Reader; https://netnewswire.com/)", "printed"]
+  ] },
+  { "page": "https://raw.githubusercontent.com/tt-rss/tt-rss/main/classes/Config.php", "list": null, "bots": [
+    ["Tiny Tiny RSS", "feed_reader", "Tiny Tiny RSS/25.10 (https://github.com/tt-rss/tt-rss)", "built"]
+  ] }
+]
