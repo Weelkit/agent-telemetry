@@ -20,20 +20,26 @@ const PAGES: Record<string, string> = {
   "/frame": page('<iframe src="/b"></iframe>'),
   "/kept": page('<a id=b href="/b">b</a>'),
   "/worker": page("<script>navigator.serviceWorker.register('/sw.js')</script>"),
-  "/soon": page('<script type="speculationrules">{"prerender":[{"urls":["/b"],"eagerness":"immediate"}]}</script><script>if (location.search) setTimeout(() => (location.href = "/b"), 1300)</script>'),
+  "/soon": page('<script type="speculationrules">{"prerender":[{"urls":["/b"],"eagerness":"immediate"}]}</script><script>if (location.search) (async () => { while ((await (await fetch("/_wait_prerender")).text()) !== "go") await new Promise((r) => setTimeout(r, 100)); location.href = "/b"; })()</script>'),
   "/hover": page('<a id=b href="/b" onmouseover="document.head.append(Object.assign(document.createElement(`link`),{rel:`prefetch`,href:`/b`}))">b</a>'),
 };
 /** Answers every page that these tests open. */
 const pages =
-  (telemetry: ReturnType<typeof agentTelemetry>, port: () => number): http.RequestListener =>
-  (req, res) =>
+  (telemetry: ReturnType<typeof agentTelemetry>, port: () => number, canActivatePrerender: () => boolean = () => true): http.RequestListener =>
+  (req, res) => {
+    const path = req.url!.split("?")[0]!;
+    if (path === "/_wait_prerender") {
+      res.setHeader("content-type", "text/plain");
+      res.end(canActivatePrerender() ? "go" : "wait");
+      return;
+    }
     telemetry(req, res, () => {
-      const path = req.url!.split("?")[0]!;
       if (path === "/sw.js") return void res.setHeader("content-type", "text/javascript").end("onactivate=()=>clients.claim();onfetch=(e)=>e.respondWith(fetch(e.request))");
       if (path === "/kept") res.setHeader("cache-control", "max-age=600");
       if (path === "/file.csv") return void res.setHeader("content-type", "text/csv").end("a,b");
       res.setHeader("content-type", "text/html").end((PAGES[path] ?? page("other")).replace("PORT", String(port())));
     });
+  };
 
 /** What each router does with the address when it starts, and when somebody opens `to`. */
 const ROUTERS: Record<string, { start(): void; open(to: string): void }> = {
@@ -179,8 +185,10 @@ for (const [name, launch] of Object.entries(engines)) {
       await tab.evaluate(() => {
         history.pushState(null, "", "/r1");
         history.replaceState(null, "", "/r1?q=1");
-        history.pushState(null, "", "/r2");
       });
+      await until(() => latest().length >= 1, 3000);
+      await tab.evaluate(() => history.pushState(null, "", "/r2"));
+      await until(() => latest().length >= 2, 3000);
       await tab.goBack();
       const expected = ["/a", "/r1", "/r2", "/r1"]; // Also in engines without the Navigation API.
       await leave(expected.length);
@@ -298,9 +306,17 @@ describe.skipIf(!undriven)("Chrome that does not say that a program drives it", 
     await tab.context().close();
   };
 
+  let preparedAt = 0;
   beforeAll(async () => {
     const telemetry = agentTelemetry({ siteSecret: SECRET, maxBatchSize: 1, sink });
-    site = await listen(pages(telemetry, () => site.port));
+    site = await listen(
+      pages(telemetry, () => site.port, () => {
+        if (!preparedAt && events.some((e) => e.kind === "request" && e.request.path === "/b" && e.request.purpose === "prerender")) {
+          preparedAt = Date.now();
+        }
+        return preparedAt > 0 && Date.now() - preparedAt >= 800 && views().length >= 1;
+      }),
+    );
   });
   afterAll(async () => {
     await undriven!.close();
@@ -329,8 +345,9 @@ describe.skipIf(!undriven)("Chrome that does not say that a program drives it", 
       ["/soon?open", [["/soon", "load", "ok"], ["/b", "prerender", "ok"]]],
     ] as const) {
       events.length = 0;
+      preparedAt = 0;
       const { targetId } = await control.send("Target.createTarget", { url: site.url + address });
-      await until(() => isPrepared() && views().length >= expected.length, 8000);
+      await until(() => isPrepared() && views().length >= expected.length, 10000);
       await new Promise((r) => setTimeout(r, 300));
       await control.send("Target.closeTarget", { targetId });
       await new Promise((r) => setTimeout(r, 300));
