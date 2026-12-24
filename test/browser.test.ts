@@ -16,21 +16,27 @@ const page = (body: string) => `<!doctype html><title>t</title><script defer src
 /** Never a `mailto:` or `tel:` link: clicking one opens the mail program of whoever runs the tests. */
 const PAGES: Record<string, string> = {
   "/a": page('<a id=b href="/b">b</a><a id=app href="x-telemetry-test:nothing">m</a><a id=hash href="#x">h</a><a id=file href="/file.csv" download>f</a><a id=out href="http://localhost:PORT/other">o</a>'),
-  "/b": page("b"),
+  "/b": page('b<script>addEventListener("load",()=>document.prerendering&&fetch("/_b_prerender_ready"))</script>'),
   "/frame": page('<iframe src="/b"></iframe>'),
   "/kept": page('<a id=b href="/b">b</a>'),
   "/worker": page("<script>navigator.serviceWorker.register('/sw.js')</script>"),
-  "/soon": page('<script type="speculationrules">{"prerender":[{"urls":["/b"],"eagerness":"immediate"}]}</script><script>if (location.search) (async () => { while ((await (await fetch("/_wait_prerender")).text()) !== "go") await new Promise((r) => setTimeout(r, 100)); location.href = "/b"; })()</script>'),
+  "/soon": page('<a id=go href="/b">b</a><script type="speculationrules">{"prerender":[{"urls":["/b"],"eagerness":"immediate"}]}</script><script>if (location.search) (async () => { while ((await (await fetch("/_wait_prerender")).text()) !== "go") await new Promise((r) => setTimeout(r, 100)); document.getElementById("go").click(); })()</script>'),
   "/hover": page('<a id=b href="/b" onmouseover="document.head.append(Object.assign(document.createElement(`link`),{rel:`prefetch`,href:`/b`}))">b</a>'),
 };
 /** Answers every page that these tests open. */
 const pages =
-  (telemetry: ReturnType<typeof agentTelemetry>, port: () => number, canActivatePrerender: () => boolean = () => true): http.RequestListener =>
+  (telemetry: ReturnType<typeof agentTelemetry>, port: () => number, prerender?: { onReady(): void; canActivate(): boolean }): http.RequestListener =>
   (req, res) => {
     const path = req.url!.split("?")[0]!;
+    if (path === "/_b_prerender_ready") {
+      prerender?.onReady();
+      res.statusCode = 204;
+      res.end();
+      return;
+    }
     if (path === "/_wait_prerender") {
       res.setHeader("content-type", "text/plain");
-      res.end(canActivatePrerender() ? "go" : "wait");
+      res.end(prerender?.canActivate() ? "go" : "wait");
       return;
     }
     telemetry(req, res, () => {
@@ -306,15 +312,15 @@ describe.skipIf(!undriven)("Chrome that does not say that a program drives it", 
     await tab.context().close();
   };
 
-  let preparedAt = 0;
+  let prerenderReady = false;
   beforeAll(async () => {
     const telemetry = agentTelemetry({ siteSecret: SECRET, maxBatchSize: 1, sink });
     site = await listen(
-      pages(telemetry, () => site.port, () => {
-        if (!preparedAt && events.some((e) => e.kind === "request" && e.request.path === "/b" && e.request.purpose === "prerender")) {
-          preparedAt = Date.now();
-        }
-        return preparedAt > 0 && Date.now() - preparedAt >= 800 && views().length >= 1;
+      pages(telemetry, () => site.port, {
+        onReady: () => {
+          prerenderReady = true;
+        },
+        canActivate: () => prerenderReady && views().length >= 1,
       }),
     );
   });
@@ -345,7 +351,7 @@ describe.skipIf(!undriven)("Chrome that does not say that a program drives it", 
       ["/soon?open", [["/soon", "load", "ok"], ["/b", "prerender", "ok"]]],
     ] as const) {
       events.length = 0;
-      preparedAt = 0;
+      prerenderReady = false;
       const { targetId } = await control.send("Target.createTarget", { url: site.url + address });
       await until(() => isPrepared() && views().length >= expected.length, 10000);
       await new Promise((r) => setTimeout(r, 300));
