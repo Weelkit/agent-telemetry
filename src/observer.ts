@@ -443,8 +443,8 @@ export function readMcp(body: unknown): McpInfo | undefined {
   if (!first) return undefined;
   const tool = first.params?.name;
   return {
-    method: redactText(first.method.slice(0, 64)),
-    ...(typeof tool === "string" ? { tool: redactText(tool.slice(0, 256)).slice(0, 128) } : {}),
+    method: redactText(first.method.slice(0, 1024)).slice(0, 64),
+    ...(typeof tool === "string" ? { tool: redactText(tool.slice(0, 1024)).slice(0, 128) } : {}),
     ...(calls.length > 1 ? { batch: calls.length } : {}),
   };
 }

@@ -15,7 +15,7 @@ import type { SignerKeyStore } from "./keys";
 import { placeOf } from "./options";
 import { redactPath, redactText } from "./redact";
 import { createSnapshotMatcher, detectAiReferral, matchDeclaredBot, REGISTRY_VERSION, unknownProductOf, type SignerEntry } from "./registry";
-import { checkWebBotAuth } from "./rfc9421";
+import { checkWebBotAuth, parsePublicHosts } from "./rfc9421";
 import { computeVisitorKey, generateUuidV7 } from "./token";
 import type {
   ClientInfo,
@@ -37,12 +37,12 @@ import { userAgentOf } from "./request";
 
 /** Programs that name themselves. Anything not on this list is `unknown`, however odd it looks. */
 const KNOWN_LIBRARY_RE =
-  /^(?:curl\/|java-http-client\/|http-tiny\/|lwp(?:-|::)|wget\/|httpie\/|python-(?:requests|urllib|httpx)|python\/|aiohttp\/|go-http-client|node(?:-fetch)?(?:\/|$)|undici|axios\/|got\/|got \(|java\/|okhttp\/|apache-httpclient|ruby|faraday|guzzlehttp|libwww-perl|powershell|postmanruntime|insomnia|k6\/|hey\/|wrk\/|scrapy\/|deno\/|bun\/|reqwest\/|dart\/|restsharp\/|fasthttp|colly\b|symfony httpclient|trafilatura\/|httpx(?:\/| - )|libcurl-agent\/)/i;
+  /^(?:curl\/|java-http-client\/|http-tiny\/|lwp(?:-|::)|wget\/|httpie\/|python-(?:requests|urllib|httpx)|python\/|aiohttp\/|go-http-client|node(?:-fetch)?(?:\/|$)|undici|axios\/|got\/|got \(|java\/|okhttp\/|apache-httpclient|ruby(?:\/|\s|$)|faraday|guzzlehttp|libwww-perl|powershell|postmanruntime|insomnia|k6\/|hey\/|wrk\/|scrapy\/|deno\/|bun\/|reqwest\/|dart\/|restsharp\/|fasthttp|colly\b|symfony httpclient|trafilatura\/|httpx(?:\/| - )|libcurl-agent\/)/i;
 
 const AUTOMATED_BROWSER_UA_RE = /\b(?:HeadlessChrome|PhantomJS|Playwright|Puppeteer)\b/i;
 
 /** Everything that calls itself a browser. Text browsers matter: people who are blind use them. */
-const CALLS_ITSELF_BROWSER_RE = /^(?:Mozilla|Opera|Lynx|w3m|E?Links|edbrowse|URL\/Emacs|Dillo|NetSurf)\b/i;
+const CALLS_ITSELF_BROWSER_RE = /^(?:Mozilla|Opera|Lynx|w3m|E?Links|edbrowse|URL\/Emacs|Emacs-w3m|Browsh|iCab|Dillo|NetSurf)\b/i;
 
 /** Every browser on iOS runs Apple's engine, so its Chrome or Firefox version says nothing about headers. */
 const IOS_RE = /\b(?:iPhone|iPad|iPod)\b|CriOS|FxiOS|EdgiOS/;
@@ -127,7 +127,7 @@ export function classifyClientKindFromHeaders(headers: Headers, url: URL): { kin
 
   if (AUTOMATED_BROWSER_UA_RE.test(ua) || /HeadlessChrome/i.test(get("sec-ch-ua"))) return is("automated_browser", "ua_headless_brand:hard");
   if (!anyFetchMetadata && KNOWN_LIBRARY_RE.test(ua)) return is("http_client", "known_http_client_ua:hard");
-  if (mode === "cors" && !dest && !sendsNoDest) return is("http_client", "undici_fetch_headers:strong");
+  if (mode === "cors" && !dest && !site && !sendsNoDest) return is("http_client", "undici_fetch_headers:strong");
   // Coding agents ask like this. A page can too, with `fetch()`, but then it is the referrer or a browser sends it.
   if (!anyFetchMetadata && ua && /^text\/(?:x-)?markdown(?![\w-])/i.test(get("accept")) && !get("referer") && !CALLS_ITSELF_BROWSER_RE.test(ua)) {
     return is("http_client", "asks_for_markdown:strong");
@@ -156,7 +156,8 @@ export function classifyClientKindFromHeaders(headers: Headers, url: URL): { kin
 /** Does the sender say that it is a program? Looks only at names, so a proxy that removes headers changes nothing. */
 export function namesProgram(headers: Headers): boolean {
   const ua = userAgentOf(headers);
-  return headers.has("signature-agent") || AUTOMATED_BROWSER_UA_RE.test(ua) || /HeadlessChrome/i.test(headers.get("sec-ch-ua") ?? "") || KNOWN_LIBRARY_RE.test(ua) || matchDeclaredBot(ua) !== null;
+  const anyFetchMetadata = Boolean(headers.get("sec-fetch-mode")?.trim() || headers.get("sec-fetch-dest")?.trim() || headers.get("sec-fetch-site")?.trim());
+  return headers.has("signature-agent") || AUTOMATED_BROWSER_UA_RE.test(ua) || /HeadlessChrome/i.test(headers.get("sec-ch-ua") ?? "") || (!anyFetchMetadata && KNOWN_LIBRARY_RE.test(ua)) || matchDeclaredBot(ua) !== null;
 }
 
 /** Who does this request say it is, and was that proven? The same for a page and for what its script posts. */
@@ -209,7 +210,7 @@ export async function observeAndExplain(input: ObserveRequestInput): Promise<Exp
     beaconPrefix: input.beaconPrefix,
     mcpPaths: input.mcpPaths,
     trackApi: input.trackApi,
-    identityClaimed: Boolean(declaredBot) || headers.has("signature-agent") || verdict === "verified" || verdict === "impersonation",
+    identityClaimed: Boolean(declaredBot) || headers.has("signature-agent") || Boolean(headers.get("signature-input")?.includes("web-bot-auth")) || verdict === "verified" || verdict === "impersonation",
     status: input.status,
     contentType,
   });
@@ -240,10 +241,29 @@ export async function observeAndExplain(input: ObserveRequestInput): Promise<Exp
   if (automation?.class && /^[a-z_]{1,40}$/.test(automation.class)) scoreEvidence.push(`platform_class_${automation.class}:weak`);
   note("R5", scoreEvidence.length > 0 ? "Platform automation signals recorded, label unchanged" : "No platform automation signal", scoreEvidence);
 
+  const { site, env } = placeOf(url.host, platform.clientIp, input);
+
   // ── R6: did an AI product send this visitor? ─────────────────────────────────────────────────
   // A program is not a visitor, whoever wrote the link that it opens. An uncertain client kind must not hide a referral.
   const namesItself = identity !== null || kind === "http_client" || kind === "automated_browser";
-  const referral = namesItself ? null : detectAiReferral(headers.get("referer"), url, url.host);
+  const referer = headers.get("referer");
+  const knownHosts = parsePublicHosts(input.publicHosts).map((h) => h.host);
+  const referralSiteHost = (() => {
+    const bare = (h: string) => h.toLowerCase().replace(/:\d+$/, "").replace(/^www\./, "");
+    try {
+      const refBare = referer ? bare(new URL(referer).host) : "";
+      if (refBare) {
+        const match = knownHosts.find((h) => bare(h) === refBare);
+        if (match) return match;
+        if (input.site && bare(input.site) === refBare) return input.site;
+        if (bare(url.host) === refBare) return url.host;
+      }
+    } catch {
+      // Ignore malformed Referer header.
+    }
+    return knownHosts[0] ?? (input.site?.includes(".") ? input.site : url.host);
+  })();
+  const referral = namesItself ? null : detectAiReferral(referer, url, referralSiteHost);
   note("R6", referral ? `AI referral: ${referral.source} (via ${referral.via})` : "No AI referral");
 
   // ── R7: the edge's own guess ─────────────────────────────────────────────────────────────────
@@ -262,7 +282,6 @@ export async function observeAndExplain(input: ObserveRequestInput): Promise<Exp
           : "unknown";
   note("R7", `Hint: ${hint}`);
 
-  const { site, env } = placeOf(url.host, platform.clientIp, input);
   const net: NetInfo = {};
   if (platform.country) net.country = platform.country.toUpperCase().slice(0, 8);
   if (typeof platform.asn === "number") net.asn = platform.asn;
@@ -300,7 +319,7 @@ export async function observeAndExplain(input: ObserveRequestInput): Promise<Exp
       ...(headers.has("if-none-match") || headers.has("if-modified-since") ? { revalidation: true as const } : {}),
     },
     tokenId: input.tokenId ?? null,
-    client: { kind, evidence, ...(browser ? { browser } : {}), ...(product ? { product } : {}), ...(ua && namesItself ? { ua: redactText(ua).slice(0, 256) } : {}) },
+    client: { kind, evidence, ...(browser ? { browser } : {}), ...(product ? { product } : {}), ...(ua && isProgram ? { ua: redactText(ua).slice(0, 256) } : {}) },
     identity,
     ...(who.uaClaim ? { uaClaim: who.uaClaim } : {}),
     ...(who.conflicts.length > 0 ? { conflicts: who.conflicts } : {}),

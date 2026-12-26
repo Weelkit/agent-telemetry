@@ -2,5 +2,5 @@
   "private": true,
   "type": "module",
   "scripts": { "dev": "astro dev", "build": "astro build", "start": "node dist/server/entry.mjs" },
-  "dependencies": { "@weelkit/agent-telemetry": "^0.1.0", "@astrojs/node": "^11.2.2", "astro": "^7.5.3" }
+  "dependencies": { "@weelkit/agent-telemetry": "^0.3.0", "@astrojs/node": "^11.2.2", "astro": "^7.5.3" }
 }

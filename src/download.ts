@@ -4,21 +4,26 @@ export const FETCH_TIMEOUT_MS = 5_000;
 
 /** Reads a body as text and stops as soon as it is larger than `maxBytes`. */
 export async function readCapped(res: Response, maxBytes: number): Promise<string> {
-  if (Number(res.headers.get("content-length") ?? "0") > maxBytes) throw new Error("answer too large");
+  if (Number(res.headers.get("content-length") ?? "0") > maxBytes) {
+    await res.body?.cancel().catch(() => {});
+    throw new Error("answer too large");
+  }
   if (!res.body) return "";
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let total = 0;
   let text = "";
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) return text + decoder.decode();
-    total += value.byteLength;
-    if (total > maxBytes) {
-      await reader.cancel().catch(() => {});
-      throw new Error("answer too large");
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return text + decoder.decode();
+      total += value.byteLength;
+      if (total > maxBytes) throw new Error("answer too large");
+      text += decoder.decode(value, { stream: true });
     }
-    text += decoder.decode(value, { stream: true });
+  } catch (err) {
+    await reader.cancel().catch(() => {});
+    throw err;
   }
 }
 

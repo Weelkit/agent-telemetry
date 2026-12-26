@@ -62,6 +62,10 @@ describe("structure", () => {
     expect(md('<p>a</p></b></li><p>b<a title="it"s" href="/x">c</a>')).toBe("a\n\nb[c](/x)");
     expect(md("<p>text<a href='x")).toBe("text");
     expect(md("<nav>never closed<p>text")).toBe("never closed\n\ntext");
+    for (const tag of ["script", "style", "iframe"]) {
+      expect(md(`<p>Keep</p><${tag}>SECRET_LEAK`), tag).toBe("Keep");
+    }
+    expect(md("<h1>Heading</h1><p>Keep</p><title>SECRET_LEAK")).toBe("# Heading\n\nKeep");
     expect(md("")).toBe("");
   });
 });

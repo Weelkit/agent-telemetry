@@ -192,6 +192,48 @@ describe("middleware that is installed twice counts a visit once", () => {
     server.closeAllConnections();
     server.close();
   });
+
+  it("Next withTelemetry and Astro double-wrapping do not double-count", async () => {
+    const { events, sink } = collect();
+    const innerNext = withTelemetry((_req: Request, _ev: unknown) => html(), { platform: "self_hosted", sink, maxBatchSize: 1 });
+    const outerNext = withTelemetry(innerNext, { platform: "self_hosted", sink, maxBatchSize: 1 });
+    await outerNext(request("/pricing"), undefined);
+
+    const a1 = astro({ sink, maxBatchSize: 1 });
+    const a2 = astro({ sink, maxBatchSize: 1 });
+    const req = request("/docs");
+    await a1({ request: req }, () => a2({ request: req }, async () => html()));
+    await settle();
+    expect(events).toHaveLength(2);
+  });
+
+  it("Hono with Vercel request-context on Node/Deno never creates per-request observers from c.env", async () => {
+    vi.stubEnv("VERCEL", "1");
+    const holder = Symbol.for("@vercel/request-context");
+    const pending: Promise<unknown>[] = [];
+    (globalThis as Record<symbol, unknown>)[holder] = { get: () => ({ waitUntil: (p: Promise<unknown>) => void pending.push(p) }) };
+    try {
+      const { events, sink } = collect();
+      const mw = hono({ sink });
+      const app = new Hono().use(mw).get("*", (c) => c.html("<h1>ok</h1>"));
+      for (let i = 0; i < 3; i++) {
+        await app.fetch(request(`/p${i}`), { incoming: { socket: { remoteAddress: "203.0.113.9" } }, outgoing: {} });
+      }
+      await Promise.all(pending);
+      expect(events).toHaveLength(3);
+      expect(mw.stats.delivered).toBe(3);
+    } finally {
+      delete (globalThis as Record<symbol, unknown>)[holder];
+    }
+  });
+
+  it("Cloudflare Workers resolves env bindings even when waitUntil is absent", async () => {
+    const { events, sink } = collect();
+    const wrapped = withAgentTelemetry<unknown>({ fetch: () => html() }, { sink, maxBatchSize: 1 });
+    await wrapped.fetch(request("/"), { WEELKIT_SITE: "from-binding.example" }, undefined as never);
+    await wrapped.flush();
+    expect(events[0]?.site).toBe("from-binding.example");
+  });
 });
 
 describe("Workers", () => {

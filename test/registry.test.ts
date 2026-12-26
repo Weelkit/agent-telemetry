@@ -13,8 +13,11 @@ import {
   detectAiReferral,
   explainRequest,
   FEEDS,
+  findByPlatformName,
+  mapVerifiedCategory,
   matchDeclaredBot,
   SIGNER_ALLOWLIST,
+  unknownProductOf,
 } from "./helpers/internal";
 import type { RequestEvent } from "../src/types";
 import { defaultKeyStore } from "../src/keys";
@@ -90,7 +93,7 @@ describe("every bot is compared with its own vendor's list", () => {
   });
 
   it("every signer has a documented Signature-Agent value, and its keys are on the same host", () => {
-    expect(SIGNER_ALLOWLIST.map((s) => s.id).sort()).toEqual(["cloudflare-browser-run", "exa-searchbot", "exa-searchbot-images", "exa-user", "firecrawl", "google-agent", "hyperbrowser", "jina-reader", "kernel", "kernel-searchbot", "openai-chatgpt-agent", "parallel-shap-user", "parallel-shapbot", "youbot"]);
+    expect(SIGNER_ALLOWLIST.map((s) => s.id).sort()).toEqual(["anchor-browser", "browserbase", "cloudflare-browser-run", "exa-searchbot", "exa-searchbot-images", "exa-user", "firecrawl", "google-agent", "hyperbrowser", "jina-reader", "kernel", "kernel-searchbot", "manus", "openai-chatgpt-agent", "parallel-shap-user", "parallel-shapbot", "youbot"]);
     for (const s of SIGNER_ALLOWLIST) {
       expect(s.agentUrls, s.id).toHaveLength(1);
       expect(s.directoryUrl, s.id).toBe(`${s.agentUrls[0]}/.well-known/http-message-signatures-directory`);
@@ -114,6 +117,9 @@ describe("every bot is compared with its own vendor's list", () => {
     ["https://shap-user.parallel.ai", "Shap-User", "parallel", "ai_user_fetch"],
     ["https://you.com", "YouBot", "you", "ai_search_crawler"],
     ["https://r.jina.ai", "Jina Reader", "jina", "ai_user_fetch"],
+    ["https://api.manus.im", "Manus", "manus", "ai_agent"],
+    ["https://www.browserbase.com", "Browserbase", "browserbase", "ai_agent"],
+    ["https://api.anchorbrowser.io", "Anchor Browser", "anchorbrowser", "ai_agent"],
   ])("a visit signed by %s is proven, however ordinary its User-Agent looks", async (agent, name, operator, actor) => {
     const key = await makeKey();
     const nowSec = Math.floor(FRESH / 1000);
@@ -171,13 +177,13 @@ describe("the registry says what its sources say", () => {
 
   it("only these are called training crawlers, because their operators say that they are", () => {
     expect(BOT_REGISTRY.filter((b) => b.actor === "ai_training_crawler").map((b) => b.name).sort()).toEqual(
-      ["AI2Bot", "Amazonbot", "Applebot-Extended", "CCBot", "ClaudeBot", "CogBot", "GPTBot", "Google-Extended", "Meta-ExternalAgent", "MistralAI-Training"],
+      ["AI2Bot", "Amazonbot", "Applebot-Extended", "CCBot", "ClaudeBot", "CogBot", "FacebookBot", "GPTBot", "Google-Extended", "Meta-ExternalAgent", "MistralAI-Training"],
     );
   });
 
   it("only these lists may expose a fake, because their operators call them complete", () => {
     expect([...FEEDS].filter(([, f]) => f.completeness === "stated").map(([id]) => id).sort()).toEqual(
-      ["anthropic-claude-agent", "duckassistbot", "duckduckbot", "google-agents", "linkup-bot", "linkup-user", "parallel-shapbot", "seznambot"],
+      ["anthropic-claude-agent", "duckassistbot", "duckduckbot", "google-agents", "parallel-shapbot", "seznambot"],
     );
     for (const [id, feed] of FEEDS) expect(["stated", "partial"], id).toContain(feed.completeness);
   });
@@ -327,10 +333,21 @@ describe("referrals", () => {
     const from = (ref: string | null, q = "") => detectAiReferral(ref, PAGE + q);
     expect(from("https://chatgpt.com/")).toEqual({ source: "chatgpt", via: "referrer" });
     expect(from("https://www.perplexity.ai/")?.source).toBe("perplexity");
+    expect(from("https://labs.perplexity.ai/")?.source).toBe("perplexity");
     expect(from("https://m365.cloud.microsoft/")?.source).toBe("copilot");
+    expect(from("https://edgeservices.bing.com/")?.source).toBe("copilot");
     expect(from("https://notebooklm.google.com/")?.source).toBe("notebooklm");
+    expect(from("https://aistudio.google.com/")?.source).toBe("gemini");
+    expect(from("https://grok.x.ai/")?.source).toBe("grok");
+    expect(from("https://lechat.mistral.ai/")?.source).toBe("mistral");
+    expect(from("https://andisearch.com/")?.source).toBe("andi");
+    expect(from("https://liner.ai/")?.source).toBe("liner");
+    expect(from("https://getliner.com/")?.source).toBe("liner");
     expect(from("android-app://com.openai.chatgpt/")?.source).toBe("chatgpt");
+    expect(from("android-app://ai.x.grok/")?.source).toBe("grok");
+    expect(from("android-app://com.deepseek.chat/")?.source).toBe("deepseek");
     expect(from(null, "?utm_source=ChatGPT.com")).toEqual({ source: "chatgpt", via: "utm" });
+    expect(from(null, "?utm_source=aistudio.google.com")).toEqual({ source: "gemini", via: "utm" });
     expect(from("https://www.google.com/", "?googsrc=ai-uk")).toEqual({ source: "google_ai", via: "marker" });
   });
 
@@ -424,6 +441,19 @@ describe("programs that say what they are", () => {
     ]) expect(matchDeclaredBot(ua), ua).toBeNull();
   });
 
+  it("word boundaries and 'like <bot>' prevent false vendor attribution and self-named matches", () => {
+    for (const ua of ["MyCoolGPTBot/1.0", "NotGooglebot/1.0", "MyTool (like Googlebot)", "CustomFetcher/1.0 (like DuckDuckBot/1.1)", "MyReader (like bingbot)"]) {
+      const bot = matchDeclaredBot(ua);
+      expect(bot?.operator, ua).not.toBe("openai");
+      expect(bot?.operator, ua).not.toBe("google");
+      expect(bot?.operator, ua).not.toBe("duckduckgo");
+      expect(bot?.operator, ua).not.toBe("microsoft");
+    }
+    expect(matchDeclaredBot("Foo/1.0 (like Googlebot)")).toBeNull();
+    expect(matchDeclaredBot("Mozilla/5.0 (compatible; Cloudflare-AutoRAG)")?.name).toBe("Cloudflare-AI-Search");
+    expect(unknownProductOf("Mozilla/5.0 (Linux; Android (14; Build/1.0)) Chrome/143.0.0.0 Safari/537.36")).toBeUndefined();
+  });
+
   it("patterns compile, are distinct, match their own name and run in linear time", () => {
     const hostile = [`${"a".repeat(60_000)}`, "bot".repeat(20_000), `${"crawler-".repeat(8_000)}x`, `${"Applebot-".repeat(7_000)}`];
     const start = performance.now();
@@ -505,6 +535,19 @@ prefix_sets = ["agentic"]
     expect(reviewFeed({ feed: { completeness: "stated" }, cidrs, exhaustive })).toEqual([]);
     expect(reviewFeed({ feed: { completeness: "partial" }, cidrs, exhaustive })[0]).toMatch(/exhaustive=true/);
     expect(() => extractPrefixes(sail, { sailService: "Nope" })).toThrow();
+
+    const trickySail = `
+[[prefix_sets]]
+name = "agentic" # trailing comment
+ipv4_prefixes = [ "34.27.226.157" ] # comment after array
+[metadata]
+name = "ignored"
+[[services]]
+name = "Claude-Agent" # keep this
+exhaustive = true
+prefix_sets = ["agentic"]
+`;
+    expect(extractPrefixes(trickySail, { sailService: "Claude-Agent" })).toEqual({ cidrs: ["34.27.226.157"], exhaustive: true });
   });
 
   it("reads a plain text list", () => {
@@ -513,7 +556,7 @@ prefix_sets = ["agentic"]
 
   it("stops on lists that could make an ordinary visitor pass as a bot", () => {
     const feed = { completeness: "partial" };
-    for (const inside of ["10.1.0.0/16", "192.168.1.0/24", "172.16.0.0/16", "127.0.0.1/32", "100.64.0.0/16", "169.254.1.0/24", "fd00::/48", "fe80::/64", "::1"]) {
+    for (const inside of ["0.0.0.0/24", "10.1.0.0/16", "192.168.1.0/24", "172.16.0.0/16", "127.0.0.1/32", "100.64.0.0/16", "169.254.1.0/24", "224.0.0.0/24", "fc00::/48", "fd00::/48", "fe80::/64", "ff00::/32", "::1", "::ffff:10.0.0.5", "64:ff9b::1.2.3.4"]) {
       expect(reviewFeed({ feed, cidrs: ["8.8.8.0/24", inside] })[0], inside).toMatch(/not a public range/);
     }
     // The whole internet in pieces that each look modest.
@@ -541,7 +584,7 @@ describe("the daily refresh", () => {
   const now = new Date("2026-12-24T05:23:00.000Z");
   const previous = { generatedAt: YESTERDAY, feeds: Object.fromEntries(["a", "b", "c"].map((id, i) => [id, { fetchedAt: YESTERDAY, cidrs: [`20.0.${i}.0/24`] }])) };
   const answers = (over: Record<string, () => Response> = {}) =>
-    vi.fn(async (url: string) => {
+    vi.fn(async (url: string, _init?: RequestInit) => {
       const id = new URL(url).hostname[0]!;
       return over[id]?.() ?? new Response(list(`20.0.${"abc".indexOf(id)}.0/24`));
     });
@@ -554,6 +597,14 @@ describe("the daily refresh", () => {
     expect(snapshot.feeds.b).toEqual(previous.feeds.b); // The old copy keeps its old date, so nobody mistakes it for a new one.
     expect(snapshot.feeds.c).toEqual({ fetchedAt: now.toISOString(), cidrs: ["20.0.2.0/24", "20.0.9.0/24"] });
     expect(fetcher.mock.calls.filter(([url]) => url.includes("b.example"))).toHaveLength(3); // It was asked again first.
+    expect(fetcher.mock.calls[0]![1]).toMatchObject({ redirect: "manual" });
+  });
+
+  it("refuses redirected vendor feeds loudly", async () => {
+    const fetcher = vi.fn(async () => new Response("", { status: 302, headers: { location: "https://evil.example/" } }));
+    const { problems, report } = await refresh({ registry: { feeds: { a: registry.feeds.a } }, previous, fetcher, pauseMs: 0, now });
+    expect(problems).toEqual(["a"]);
+    expect(report.join("\n")).toMatch(/FAIL {2}a: HTTP 302/);
   });
 
   it("a list that suddenly looks wrong is kept back, too", async () => {
@@ -575,14 +626,16 @@ describe("the daily refresh", () => {
 describe("an accusation needs a list that is complete, fresh and covers the address family", () => {
   const V6 = "2606:4700::6810:84e5";
   const claims = [...FEEDS].flatMap(([id, feed]) => {
-    const bot = BOT_REGISTRY.find((b) => b.feedId === id && !b.robotsOnly && /^[\w-]+$/.test(b.pattern));
-    return bot ? [{ id, partial: feed.completeness === "partial", ua: `${bot.pattern}/1.0`, v6: DEFAULT_IP_SNAPSHOT.feeds[id]!.cidrs.some((c) => c.includes(":")) }] : [];
+    const bot = BOT_REGISTRY.find((b) => b.feedId === id && !b.robotsOnly);
+    const fact = bot ? VENDOR_BOTS.find((v) => v.name === bot.name) : undefined;
+    return bot && fact ? [{ id, partial: feed.completeness === "partial", ua: fact.ua, v6: DEFAULT_IP_SNAPSHOT.feeds[id]!.cidrs.some((c) => c.includes(":")) }] : [];
   });
 
   it("partial lists never accuse, complete ones do", async () => {
     expect(claims.filter((c) => c.partial).length).toBeGreaterThan(3);
-    expect(claims.filter((c) => !c.partial).length).toBeGreaterThan(3);
+    expect(claims.filter((c) => !c.partial)).toHaveLength(6);
     for (const { id, partial, ua } of claims) expect((await see(ua, "9.9.9.9")).identity!.status, id).toBe(partial ? "claimed" : "mismatch");
+    for (const ua of ["LinkupBot/1.0", "Linkup-User/1.0"]) expect((await see(ua, "9.9.9.9")).identity!.status, ua).toBe("claimed");
   });
 
   it("your own ranges for a partial list never accuse either", async () => {
@@ -614,9 +667,22 @@ describe("only a proven channel may verify a bot or accuse one", () => {
 });
 
 describe("your own signers", () => {
-  it("are found however their address is written", () => {
-    const signer = (url: string) => ({ name: "Own", agentUrls: [url], directoryUrl: "https://keys.example/dir", kidMode: "thumbprint" }) as never;
+  it("are found however their address is written, or by directory URL", () => {
+    const signer = (url: string) => ({ name: "Own", agentUrls: [url], directoryUrl: "https://keys.example/.well-known/http-message-signatures-directory", kidMode: "thumbprint" }) as never;
     for (const url of ["https://agent.example", "https://agent.example/", "https://AGENT.example/"]) expect(findSigner("https://agent.example", [signer(url)]), url).toMatchObject({ name: "Own" });
+    expect(findSigner("https://keys.example/.well-known/http-message-signatures-directory", [signer("https://agent.example")])).toMatchObject({ name: "Own" });
     expect(findSigner("https://agent.example", [signer("https://agent.example.evil/"), signer("not an address")])).toBeNull();
+  });
+
+  it("resolves platform names and Cloudflare BotBase categories", () => {
+    for (const name of ["chatgpt-operator", "chatgpt agent", "chatgpt-agent", "Browserbase", "Manus", "Anchor Browser"]) {
+      expect(findByPlatformName(name)?.actor, name).toBe("ai_agent");
+    }
+    expect(mapVerifiedCategory("training")).toBe("ai_training_crawler");
+    expect(mapVerifiedCategory("transact")).toBe("ai_agent");
+    expect(mapVerifiedCategory("social / link preview")).toBe("unfurler");
+    expect(mapVerifiedCategory("feed fetching")).toBe("feed_reader");
+    expect(mapVerifiedCategory("monitoring & operations")).toBe("monitor");
+    expect(mapVerifiedCategory("search")).toBe("search_crawler");
   });
 });

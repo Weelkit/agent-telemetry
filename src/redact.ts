@@ -48,7 +48,7 @@ function isLetterSoup(part: string): boolean {
  */
 function looksRandom(segment: string): boolean {
   if (segment.length < 14) return false;
-  const parts = segment.split(/[-_.~=+/]/).filter(Boolean);
+  const parts = segment.split(/[-_.~=+/:\s,&;]/).filter(Boolean);
   if (isGroupedKey(parts) || parts.some(isLetterSoup)) return true;
   const isToken = (part: string) =>
     /^[0-9a-f]{32,}$/i.test(part) || (part.length >= 16 && /\d/.test(part) && /[a-z]/i.test(part) && part.length / wordCount(part) < 3.75);

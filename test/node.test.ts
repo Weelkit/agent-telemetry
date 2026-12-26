@@ -183,6 +183,33 @@ describe("addresses behind proxies", () => {
     expect(a.requests()[0]!.identity!.status).not.toBe("verified");
     a.close();
   });
+
+  it("uses rightmost trusted hop for X-Forwarded-Host/Proto and never falls back to hops[0]", async () => {
+    const a = await app(html, { trustProxy: 2 });
+    await rawRequest(a.port, {
+      headers: {
+        host: "origin.example",
+        "user-agent": "GPTBot/1.2",
+        "x-forwarded-for": "1.1.1.1, 20.171.206.9, 198.51.100.7",
+        "x-forwarded-host": "forged.example, shop.example, proxy.internal",
+        "x-forwarded-proto": "http, https, http",
+      },
+    });
+    // Fewer hops than trustProxy=2 must fall back to Host/socket instead of trusting hops[0].
+    await rawRequest(a.port, {
+      headers: {
+        host: "real.example",
+        "user-agent": "GPTBot/1.2",
+        "x-forwarded-for": "20.171.206.9",
+        "x-forwarded-host": "forged.example",
+        "x-forwarded-proto": "https",
+      },
+    });
+    await until(() => a.events.length === 2);
+    expect(a.requests()[0]).toMatchObject({ site: "shop.example" });
+    expect(a.requests()[1]).toMatchObject({ site: "real.example" });
+    a.close();
+  });
 });
 
 describe("large bodies", () => {
@@ -270,8 +297,10 @@ for (const version of ["express4", "express"] as const) {
       });
       await rawRequest(s.port, { path: "/shop/item", headers: NAVIGATION });
       expect((await rawRequest(s.port, { path: "/shop/_a/b.js" })).status).toBe(200);
-      await until(() => s.events.length === 1);
+      expect((await rawRequest(s.port, { method: "POST", path: "/shop/_a/e", headers: { "content-type": "application/json" }, body: snapshot() })).status).toBe(204);
+      await until(() => s.events.length === 2);
       expect(s.events[0]).toMatchObject({ request: { path: "/shop/item" } });
+      expect(s.events[1]).toMatchObject({ kind: "page" });
       s.close();
     });
 

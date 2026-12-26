@@ -25,7 +25,7 @@ Without --fetch nothing is sent anywhere.`;
 
 const num = (v: string | undefined): number | null => {
   if (v === "null") return null;
-  const n = v === undefined ? 200 : Number(v);
+  const n = v === undefined ? 200 : v.trim() === "" ? NaN : Number(v);
   if (!Number.isInteger(n) || n < 100 || n > 599) throw new UsageError(`Not a status: ${clean(v!)}`);
   return n;
 };
@@ -48,23 +48,37 @@ export async function explain(args: string[]): Promise<number> {
     },
   });
   if (positionals.length > 1) throw new UsageError(`One address at a time. Not understood: ${clean(positionals[1]!)}`);
+  const modes = Number(v.har !== undefined) + Number(v.log !== undefined) + Number(positionals.length > 0);
+  if (modes > 1) throw new UsageError("Choose one input: a URL, --har <file>, or --log <file>.");
+  if (v.har !== undefined && !v.har.trim()) throw new UsageError("Which HAR file? Pass --har <file>.");
+  if (v.log !== undefined && !v.log.trim()) throw new UsageError("Which log file? Pass --log <file>.");
+  if (v["content-type"] !== undefined && !v["content-type"].trim()) throw new UsageError("Not a content type.");
+  if (v["public-host"]?.some((h) => !h.trim())) throw new UsageError("Not a public host.");
+  if (!v.method.trim()) throw new UsageError("Not a method.");
+
   const options: ObserverOptions = { publicHosts: v["public-host"], trackApi: true };
-  if (v.log) return explainLog(v.log, options, v.json);
-  if (v.har) return explainHar(v.har, options, v.json);
+  if (v.log !== undefined) return explainLog(v.log, options, v.json);
+  if (v.har !== undefined) return explainHar(v.har, options, v.json);
 
   const url = parseUrl(positionals[0]);
   const headers = parseHeaders(v.header);
-  if (v.ip && !normalizeClientIp(v.ip)) throw new UsageError(`Not an address: ${clean(v.ip)}`);
+  if (v.ip !== undefined && (!v.ip.trim() || !normalizeClientIp(v.ip))) throw new UsageError(`Not an address: ${clean(v.ip)}`);
   const platform: TrustedPlatformContext = { platform: "generic", ...(v.ip ? { clientIp: v.ip } : {}) };
   const method = v.method.toUpperCase();
   let status = num(v.status);
   let contentType = v["content-type"] ?? null;
   if (v.fetch) {
     if (method !== "GET" && method !== "HEAD") throw new UsageError("--fetch sends only GET and HEAD.");
-    const res = await fetch(url, { method, headers, redirect: "manual", signal: AbortSignal.timeout(15_000) });
-    void res.body?.cancel();
-    status = res.status;
-    contentType = res.headers.get("content-type");
+    try {
+      const res = await fetch(url, { method, headers, redirect: "manual", signal: AbortSignal.timeout(15_000) });
+      void res.body?.cancel();
+      status = res.status;
+      contentType = res.headers.get("content-type");
+    } catch (err) {
+      const detail = err instanceof Error ? ((err.cause as { code?: string } | undefined)?.code ?? err.message) : "error";
+      process.stderr.write(`Could not fetch ${clean(url.href)}: ${clean(detail)}\n`);
+      return 1;
+    }
   }
   const trace = await explainRequest({ method, url: url.href, headers }, { ...options, status, contentType, platform });
   if (v.json) return out(JSON.stringify(trace, null, 2)), 0;
@@ -117,6 +131,7 @@ async function explainHar(file: string, options: ObserverOptions, json: boolean)
   }
   let entries: Entry[] | undefined;
   try {
+    if (!fs.statSync(file).isFile()) throw new Error("not a regular file");
     entries = (JSON.parse(fs.readFileSync(file, "utf8")) as { log?: { entries?: Entry[] } }).log?.entries;
   } catch (err) {
     throw new UsageError(`Cannot read ${clean(file)}: ${err instanceof Error ? err.message : "unknown error"}`);
@@ -124,12 +139,20 @@ async function explainHar(file: string, options: ObserverOptions, json: boolean)
   if (!Array.isArray(entries)) throw new UsageError(`${clean(file)} is not a HAR file.`);
   const tallies = new Map<string, Tally>();
   let skipped = 0;
-  for (const { request, response } of entries) {
+  for (const entry of entries) {
     try {
+      const { request, response } = entry;
       const headers = new Headers();
       for (const { name, value } of request.headers) if (!name.startsWith(":")) headers.append(name, value);
       const url = new URL(request.url);
-      const trace = await explainRequest({ method: request.method, url: url.href, headers }, { ...options, status: response.status || null, contentType: response.content?.mimeType ?? null });
+      const rawStatus = response?.status;
+      const status =
+        typeof rawStatus === "number" && Number.isInteger(rawStatus) && rawStatus >= 100 && rawStatus <= 599
+          ? rawStatus
+          : rawStatus === 0 || rawStatus == null
+            ? null
+            : (() => { throw new Error(); })();
+      const trace = await explainRequest({ method: request.method, url: url.href, headers }, { ...options, status, contentType: response.content?.mimeType ?? null });
       summarize([[url.pathname, trace]], tallies);
     } catch {
       skipped++;
@@ -141,7 +164,15 @@ async function explainHar(file: string, options: ObserverOptions, json: boolean)
 const COMBINED = /^(\S+) \S+ \S+ \[[^\]]*\] "([A-Z]+) ([^" ]+)[^"]*" (\d{3}) \S+(?: "((?:[^"\\]|\\.)*)" "((?:[^"\\]|\\.)*)")?/;
 
 async function explainLog(file: string, options: ObserverOptions, json: boolean): Promise<number> {
-  if (file !== "-" && !fs.existsSync(file)) throw new UsageError(`No such file: ${clean(file)}`);
+  if (file !== "-") {
+    if (!fs.existsSync(file)) throw new UsageError(`No such file: ${clean(file)}`);
+    try {
+      if (!fs.statSync(file).isFile()) throw new UsageError(`Not a file: ${clean(file)}`);
+    } catch (err) {
+      if (err instanceof UsageError) throw err;
+      throw new UsageError(`Cannot read ${clean(file)}: ${err instanceof Error ? err.message : "unknown error"}`);
+    }
+  }
   const tallies = new Map<string, Tally>();
   let skipped = 0;
   const input = file === "-" ? process.stdin : fs.createReadStream(file);
@@ -151,11 +182,14 @@ async function explainLog(file: string, options: ObserverOptions, json: boolean)
     try {
       if (!m) throw new Error();
       const [, ip, method, target, status, referer, userAgent] = m;
+      const code = Number(status);
+      if (!Number.isInteger(code) || code < 100 || code > 599) throw new Error();
       const headers = new Headers();
       if (userAgent && userAgent !== "-") headers.set("user-agent", userAgent);
       if (referer && referer !== "-") headers.set("referer", referer);
-      const url = new URL(target!, "https://log.invalid");
-      const trace = await explainRequest({ method: method!, url: url.href, headers }, { ...options, status: Number(status), platform: { platform: "generic", clientIp: ip } });
+      const safeTarget = target!.startsWith("//") ? `/${target!.replace(/^\/+/, "")}` : target!;
+      const url = new URL(safeTarget, "https://log.invalid");
+      const trace = await explainRequest({ method: method!, url: url.href, headers }, { ...options, status: code, platform: { platform: "generic", clientIp: ip } });
       summarize([[url.pathname, trace]], tallies);
     } catch {
       skipped++;

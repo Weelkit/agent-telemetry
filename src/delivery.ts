@@ -11,6 +11,7 @@
  */
 
 import { describeError, warn } from "./detached";
+import { readCapped } from "./download";
 import type { TelemetryEvent, TelemetrySink } from "./types";
 
 export class DeliveryError extends Error {
@@ -72,9 +73,10 @@ export async function post(
     });
   }
   try {
-    const text = await res.text();
-    return text.length <= 65_536 && text.startsWith("{") ? JSON.parse(text) : undefined;
+    const text = await readCapped(res, 65_536);
+    return text.startsWith("{") ? JSON.parse(text) : undefined;
   } catch {
+    void res.body?.cancel().catch(() => {});
     return undefined;
   }
 }
@@ -129,12 +131,13 @@ export class Courier {
       } catch (err) {
         const known = err instanceof DeliveryError ? err : null;
         if (known?.status === 401 || known?.status === 403) this.pausedUntil = now() + AUTH_PAUSE_MS;
-        if (!known?.retryable || attempt >= this.opts.maxRetries || signal?.aborted) {
+        const pause = known?.retryable
+          ? (known.retryAfterMs ?? (this.opts.backoffMs ?? 500) * 2 ** attempt * (0.5 + Math.random() / 2))
+          : Infinity;
+        if (!known?.retryable || attempt >= this.opts.maxRetries || signal?.aborted || pause > (this.opts.maxPauseMs ?? Infinity)) {
           if (++this.failuresInARow >= (this.opts.pauseAfter ?? Infinity)) this.pausedUntil = Math.max(this.pausedUntil, now() + FAILURE_PAUSE_MS);
           return this.giveUp(events.length, err);
         }
-        const pause = known.retryAfterMs ?? (this.opts.backoffMs ?? 500) * 2 ** attempt * (0.5 + Math.random() / 2);
-        if (pause > (this.opts.maxPauseMs ?? Infinity)) return this.giveUp(events.length, err);
         await sleep(pause, signal);
       }
     }

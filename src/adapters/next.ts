@@ -17,7 +17,7 @@ import { vercelVerdict } from "../edge";
 import type { RequestLike } from "../observer";
 import { forwardedClientIp, isVercelRuntime } from "../platform";
 import type { TrustedPlatformContext } from "../types";
-import { answerOwnRoute, deliver, observerFor, ownClientIp, prepare, visibleUrl, withControls, withServerTiming, type AdapterOptions, type TelemetryControls } from "./shared";
+import { answerOwnRoute, deliver, doneWatching, isFirstWatcher, observerFor, ownClientIp, prepare, visibleUrl, withControls, withServerTiming, type AdapterOptions, type TelemetryControls } from "./shared";
 
 export interface NextAdapterOptions extends AdapterOptions {
   /** Where this app runs. Default `"auto"`: Vercel when `VERCEL=1`, otherwise self-hosted. */
@@ -40,48 +40,56 @@ export function withTelemetry<H extends NextHandler>(handler: H, opts: NextAdapt
   const { resolve, controls } = observerFor(opts);
   const watched = async (...args: Parameters<H>): Promise<Response> => {
     const [request, event] = args as unknown as [Request, { waitUntil?: (p: Promise<unknown>) => void } | undefined];
-    const ready = await prepare(async () => {
-      const waitUntil = event?.waitUntil ? (p: Promise<unknown>) => event.waitUntil!(p) : undefined;
-      const observer = resolve(undefined, waitUntil);
-      const view: RequestLike = { method: request.method, url: visibleUrl(request), headers: request.headers, native: request };
-      const onVercel = opts.platform === "vercel" || (opts.platform !== "self_hosted" && isVercelRuntime());
-      const edge = onVercel ? vercelVerdict(request.headers, opts.vercelBotHeaders === "priority_project") : undefined;
-      const facts: TrustedPlatformContext = {
-        platform: onVercel ? "vercel" : "generic",
-        ...(edge
-          ? { clientIp: edge.clientIp, country: edge.country, edge }
-          : // Next.js does not expose the socket, so without a proxy count there is no address at all.
-            opts.trustProxy
-            ? forwardedClientIp(undefined, request.headers.get("x-forwarded-for"), opts.trustProxy)
-            : {}),
-        ...ownClientIp(opts.getClientIp, request),
-        waitUntil,
-        ...(onVercel ? {} : { longLived: true as const }),
-      };
-      const platform = await observer.resolveEdge(view, facts);
-      return { observer, view, platform, own: await answerOwnRoute(observer, request, platform, view) };
-    });
-    if (ready?.own) return ready.own;
-
-    const result = await handler(request, event);
-    let response = result instanceof Response ? result : new Response(null, { headers: { "x-middleware-next": "1" } });
-    if (!ready) return response;
-    const { observer, view, platform } = ready;
-    const passedOn = response.headers.has("x-middleware-next") || response.headers.has("x-middleware-rewrite");
-    const status = passedOn ? null : response.status;
-    const contentType = passedOn ? null : response.headers.get("content-type");
-    const token = await prepare(() => observer.mintToken({ request: view, status, contentType, platform }));
-    if (token) {
-      try {
-        response.headers.append("server-timing", token.serverTiming);
-      } catch {
-        response = withServerTiming(response, token.serverTiming); // Response.redirect() has fixed headers.
-      }
+    if (!isFirstWatcher(request)) {
+      const result = await handler(request, event);
+      return result instanceof Response ? result : new Response(null, { headers: { "x-middleware-next": "1" } });
     }
-    observer.background(async () => {
-      deliver(observer, await observer.observe({ request: view, status, contentType, platform, tokenId: token?.tokenId }), platform);
-    }, platform);
-    return response;
+    try {
+      const ready = await prepare(async () => {
+        const waitUntil = event?.waitUntil ? (p: Promise<unknown>) => event.waitUntil!(p) : undefined;
+        const observer = resolve(undefined, waitUntil);
+        const view: RequestLike = { method: request.method, url: visibleUrl(request), headers: request.headers, native: request };
+        const onVercel = opts.platform === "vercel" || (opts.platform !== "self_hosted" && isVercelRuntime());
+        const edge = onVercel ? vercelVerdict(request.headers, opts.vercelBotHeaders === "priority_project") : undefined;
+        const facts: TrustedPlatformContext = {
+          platform: onVercel ? "vercel" : "generic",
+          ...(edge
+            ? { clientIp: edge.clientIp, country: edge.country, edge }
+            : // Next.js does not expose the socket, so without a proxy count there is no address at all.
+              opts.trustProxy
+              ? forwardedClientIp(undefined, request.headers.get("x-forwarded-for"), opts.trustProxy)
+              : {}),
+          ...ownClientIp(opts.getClientIp, request),
+          waitUntil,
+          ...(onVercel ? {} : { longLived: true as const }),
+        };
+        const platform = await observer.resolveEdge(view, facts);
+        return { observer, view, platform, own: await answerOwnRoute(observer, request, platform, view) };
+      });
+      if (ready?.own) return ready.own;
+
+      const result = await handler(request, event);
+      let response = result instanceof Response ? result : new Response(null, { headers: { "x-middleware-next": "1" } });
+      if (!ready) return response;
+      const { observer, view, platform } = ready;
+      const passedOn = response.headers.has("x-middleware-next") || response.headers.has("x-middleware-rewrite");
+      const status = passedOn ? null : response.status;
+      const contentType = passedOn ? null : response.headers.get("content-type");
+      const token = await prepare(() => observer.mintToken({ request: view, status, contentType, platform }));
+      if (token) {
+        try {
+          response.headers.append("server-timing", token.serverTiming);
+        } catch {
+          response = withServerTiming(response, token.serverTiming); // Response.redirect() has fixed headers.
+        }
+      }
+      observer.background(async () => {
+        deliver(observer, await observer.observe({ request: view, status, contentType, platform, tokenId: token?.tokenId }), platform);
+      }, platform);
+      return response;
+    } finally {
+      doneWatching(request);
+    }
   };
   return withControls(watched, controls);
 }

@@ -2,7 +2,7 @@
 
 import { randomBytes } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { createObserver, DEFAULT_IP_SNAPSHOT, type RequestEvent } from "./helpers/internal";
+import { createObserver, DEFAULT_IP_SNAPSHOT, readMcp, type RequestEvent } from "./helpers/internal";
 import { redactPath } from "../src/redact";
 import { NAVIGATION, SECRET, snapshot } from "./helpers/http";
 import { makeKey, sign } from "./helpers/sign";
@@ -79,6 +79,8 @@ describe("paths", () => {
     ["/activate/ABCDE-FGHJK-MNPQR-STVWX-YZ234", "/activate/:token"],
     ["/verify/839201746583920174658392", "/verify/:token"],
     ["/reset/qzxkvjwpmgthbrndlcfsyqzx", "/reset/:token"],
+    ["/go/tag%3A9f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c", "/go/:token"],
+    ["/go/prefix%209f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c", "/go/:token"],
   ])("%s becomes %s", (path, want) => expect(redactPath(path)).toBe(want));
 
   it.each([
@@ -171,6 +173,28 @@ describe("browsers", () => {
     const { client } = await see({ "user-agent": ua });
     expect(client.ua).toMatch(/^ResearchBot\/1\.0/);
     expect(client.ua).not.toMatch(/jane|university|9f8a7b/);
+  });
+
+  it("never leaks client.ua when a browser sends a claimed or mismatched bot User-Agent", async () => {
+    for (const botUa of [
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 GPTBot/1.2",
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 DuckDuckBot/1.1",
+    ]) {
+      const ev = await see({ ...NAVIGATION, "user-agent": botUa }, { clientIp: "203.0.113.9" });
+      expect(ev.client.kind).toBe("browser");
+      expect(ev.client.ua).toBeUndefined();
+    }
+  });
+
+  it("readMcp redacts secrets before truncating long method or tool names", () => {
+    const mcp = readMcp({
+      method: `${"tools/".padEnd(60, "x")}jane@example.com`,
+      params: { name: `${"find_".padEnd(125, "a")}jane.doe@company.example` },
+    });
+    expect(mcp?.method).toContain(":email");
+    expect(mcp?.method).not.toContain("jane");
+    expect(mcp?.tool).toContain(":email");
+    expect(mcp?.tool).not.toContain("jane");
   });
 
   it("the TLS fingerprint of a person's browser is not sent, that of a program is", async () => {

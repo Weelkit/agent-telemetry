@@ -1,6 +1,6 @@
 {
   "name": "@weelkit/agent-telemetry",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "See which AI agents, crawlers and browsers visit your site, with the evidence for every label. Zero dependencies, runs on your own server or edge.",
   "license": "MIT",
   "type": "module",

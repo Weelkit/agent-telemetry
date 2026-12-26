@@ -152,6 +152,7 @@ export async function startInspector({ port = 4111, target }: { port?: number; t
 
 export async function inspect(args: string[]): Promise<number> {
   const { values: v } = parseArgs({ args, options: { port: { type: "string", default: "4111" }, target: { type: "string" } } });
+  if (!/^\d+$/.test(v.port)) throw new UsageError(`Not a port: ${clean(v.port)}`);
   const port = Number(v.port);
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new UsageError(`Not a port: ${clean(v.port)}`);
   const target = v.target === undefined ? undefined : parseUrl(v.target);

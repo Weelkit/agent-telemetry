@@ -1,9 +1,9 @@
 /** The browser script in a hand-made window, for events a driver cannot produce. */
 
 import vm from "node:vm";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { initAgentBeacon, type BeaconPayload } from "../src/client/beacon";
 import { BEACON_SCRIPT } from "../src/client/script";
-import type { BeaconPayload } from "../src/client/beacon";
 
 interface Options {
   url?: string;
@@ -14,8 +14,11 @@ interface Options {
   framed?: boolean;
   /** Give the page a Navigation API. */
   navigationApi?: boolean;
-  /** 0 is what browsers say about a page they kept themselves. */
+  /** 0 is what browsers say about a page they kept themselves, or when Timing-Allow-Origin is absent. */
   transferSize?: number;
+  encodedBodySize?: number;
+  deliveryType?: string;
+  scriptSrc?: string;
   /** A service worker controls the page. */
   worker?: boolean;
   type?: string;
@@ -48,10 +51,18 @@ function open(o: Options = {}) {
     referrer: o.referrer ?? "",
     prerendering: o.prerendering ?? false,
     documentElement: { get scrollHeight() { layoutReads++; return o.scrollHeight ?? 2000; } },
-    currentScript: { src: "https://shop.example/_a/b.js", dataset: {} },
+    currentScript: { src: o.scriptSrc ?? "https://shop.example/_a/b.js", dataset: {} },
   });
   const activation = { hasBeenActive: false };
   const post = (_url: string, body: string) => void sent.push(JSON.parse(body) as BeaconPayload);
+  const navEntry = {
+    type: o.type ?? "navigate",
+    activationStart: o.activationStart ?? 0,
+    transferSize: o.transferSize ?? 5000,
+    ...(o.encodedBodySize !== undefined ? { encodedBodySize: o.encodedBodySize } : {}),
+    ...(o.deliveryType !== undefined ? { deliveryType: o.deliveryType } : {}),
+    serverTiming: o.token ? [{ name: "db", description: "x" }, { name: "wk", description: o.token }] : [],
+  };
   const window = Object.assign(target(), {
     document,
     location,
@@ -59,7 +70,7 @@ function open(o: Options = {}) {
     scrollY: 0,
     performance: {
       now: () => now,
-      getEntriesByType: () => [{ type: o.type ?? "navigate", activationStart: o.activationStart ?? 0, transferSize: o.transferSize ?? 5000, serverTiming: o.token ? [{ name: "db", description: "x" }, { name: "wk", description: o.token }] : [] }],
+      getEntriesByType: () => [navEntry],
     },
     navigator: {
       userAgent: o.userAgent ?? "Mozilla/5.0",
@@ -306,10 +317,23 @@ describe("every kind of input counts, and which one is not reported", () => {
 
 describe("a visit token is not a cookie", () => {
   it("a page that the browser kept itself sends no token, because the same one would come back for as long as it is kept", () => {
-    const page = open({ token: "wk2.x", transferSize: 0 });
+    for (const opts of [
+      { token: "wk2.x", transferSize: 0 },
+      { token: "wk2.x", transferSize: 0, encodedBodySize: 1200 },
+      { token: "wk2.x", transferSize: 500, deliveryType: "cache" },
+    ] satisfies Options[]) {
+      const page = open(opts);
+      page.close();
+      expect(page.sent[0], JSON.stringify(opts)).toMatchObject({ p: "/a", c: 1 });
+      expect(page.sent[0], JSON.stringify(opts)).not.toHaveProperty("t");
+    }
+  });
+
+  it("privacy-zeroed timing (transferSize=0 and encodedBodySize=0) keeps the visit token", () => {
+    const page = open({ token: "wk2.x", transferSize: 0, encodedBodySize: 0 });
     page.close();
-    expect(page.sent[0]).toMatchObject({ p: "/a", c: 1 });
-    expect(page.sent[0]).not.toHaveProperty("t");
+    expect(page.sent[0]).toMatchObject({ t: "wk2.x" });
+    expect(page.sent[0]).not.toHaveProperty("c");
   });
 
   it("a page from the network, or a browser that does not say, does", () => {
@@ -443,6 +467,47 @@ describe("smaller facts", () => {
     page.close();
     expect(page.sent).toHaveLength(1);
     expect(page.types).toEqual(["application/json"]);
+  });
+
+  it("global.ts strips trailing slash on script.src and cleanup does not clobber newer history wrappers", () => {
+    const urls: string[] = [];
+    const page = open({ scriptSrc: "https://shop.example/docs/_a/b.js/" });
+    page.window.navigator.sendBeacon = (url: string) => (urls.push(url), true);
+    page.close();
+    expect(urls).toEqual(["/docs/_a/e"]);
+
+    // When another script wraps history.pushState after initAgentBeacon, undo() preserves it.
+    const originalPush = () => {};
+    const appWrapper = () => {};
+    const hist = { pushState: originalPush, replaceState: () => {} };
+    const win = {
+      document: { visibilityState: "visible", referrer: "", prerendering: false, addEventListener() {}, removeEventListener() {}, documentElement: { scrollHeight: 1000 } },
+      location: new URL("https://shop.example/a"),
+      performance: { now: () => 0, getEntriesByType: () => [] },
+      navigator: { userAgent: "Mozilla/5.0" },
+      history: hist,
+      addEventListener() {},
+      removeEventListener() {},
+      setInterval: () => 1,
+      clearInterval() {},
+      crypto,
+      top: undefined as unknown,
+    };
+    win.top = win;
+    vi.stubGlobal("window", win);
+    vi.stubGlobal("document", win.document);
+    vi.stubGlobal("location", win.location);
+    vi.stubGlobal("performance", win.performance);
+    vi.stubGlobal("navigator", win.navigator);
+    vi.stubGlobal("history", hist);
+    try {
+      const undo = initAgentBeacon();
+      hist.pushState = appWrapper;
+      undo();
+      expect(hist.pushState).toBe(appWrapper);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("contains nothing that could fingerprint, store or read content", () => {

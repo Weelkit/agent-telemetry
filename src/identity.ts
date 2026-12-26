@@ -173,7 +173,7 @@ export function resolveIdentity(input: {
       {
         name: platformEntry?.name ?? trustedBot.name ?? (signed ? `${platformName} signed agent` : `${platformName} verified bot`),
         operator: platformEntry?.operator,
-        class: signed ? "ai_agent" : (platformEntry?.actor ?? categoryActor ?? "other_bot"),
+        class: platformEntry?.actor ?? categoryActor ?? (signed ? "ai_agent" : "other_bot"),
       },
       platformEntry,
     );

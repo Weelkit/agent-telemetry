@@ -8,6 +8,7 @@ import { agentTelemetry } from "../src/adapters/node";
 import { resetWarnings } from "../src/detached";
 import type { ObserverOptions, TelemetryEvent } from "../src/index";
 import { Courier, consoleSink, createObserver, webhookSink, weelkitSink, DeliveryError, EventBatcher } from "./helpers/internal";
+import { post } from "../src/delivery";
 import { page } from "./helpers/events";
 import { collect, listen, NAVIGATION, SECRET, snapshot } from "./helpers/http";
 
@@ -86,6 +87,24 @@ describe("a failed delivery does not look like a success", () => {
     const slow = receiver([429, { "retry-after": "120" }]);
     expect(await new Courier(slow.sink, { maxRetries: 2, maxPauseMs: 5000 }).send([event()])).toBe(false);
     expect(slow.fetcher).toHaveBeenCalledTimes(1);
+
+    // Retry-After > maxPauseMs still counts toward pauseAfter circuit breaker.
+    let now = 0;
+    const tripped = receiver([429, { "retry-after": "120" }], [429, { "retry-after": "120" }], 200);
+    const circuit = new Courier(tripped.sink, { maxRetries: 2, maxPauseMs: 5000, pauseAfter: 2, now: () => now });
+    expect(await circuit.send([event(1)])).toBe(false);
+    expect(await circuit.send([event(2)])).toBe(false);
+    expect(await circuit.send([event(3)])).toBe(false);
+    expect(tripped.fetcher).toHaveBeenCalledTimes(2); // 3rd send short-circuited while paused.
+    now = 31_000;
+    expect(await circuit.send([event(4)])).toBe(true);
+  });
+
+  it("post caps oversized 2xx response bodies instead of buffering unboundedly", async () => {
+    const cancel = vi.fn(async () => {});
+    const oversized = { ok: true, status: 200, headers: new Headers({ "content-length": "100000" }), body: { cancel } } as unknown as Response;
+    expect(await post("{}", "application/json", { url: "https://in.example", fetcher: async () => oversized })).toBeUndefined();
+    expect(cancel).toHaveBeenCalled();
   });
 
   it("reports a broken destination at most once a minute", async () => {
@@ -172,6 +191,28 @@ describe("the batch queue", () => {
     const courier = new Courier({ send: () => { throw new Error("broken sink"); } }, { maxRetries: 1 });
     expect(await courier.send([event()])).toBe(false);
     expect(warnings()[0]).toContain("broken sink");
+  });
+
+  it("can be reused after shutdown() aborts an in-flight flush without staying permanently aborted", async () => {
+    let calls = 0;
+    const batcher = new EventBatcher(
+      {
+        async send() {
+          calls++;
+          if (calls === 1) await tick(50);
+          if (calls === 2) throw new DeliveryError("retry", { retryable: true });
+        },
+      },
+      { maxBatchSize: 1, backoffMs: 1 },
+    );
+    batcher.add(event(1));
+    await batcher.shutdown(20); // hurry fires at 10ms, aborting stop; deadline fires at 20ms while send #1 is still running.
+    batcher.add(event(2)); // queued while drain() is still finishing send #1, so drain() loops with the reset signal.
+    await batcher.flush();
+    await tick(60);
+    await batcher.flush();
+    expect(batcher.stats).toEqual({ queued: 0, delivered: 2, dropped: 0 });
+    await batcher.shutdown();
   });
 });
 
@@ -331,10 +372,10 @@ describe("settings are found, and nothing is discarded in silence", () => {
 });
 
 describe("where a host may stop the process after a response", () => {
-  const HOSTS: Array<[string, string]> = [["AWS Lambda", "AWS_LAMBDA_FUNCTION_NAME"], ["Cloud Run", "K_SERVICE"]];
+  const HOSTS: Array<[string, string]> = [["AWS Lambda", "AWS_LAMBDA_FUNCTION_NAME"], ["Cloud Run", "K_SERVICE"], ["Netlify", "NETLIFY"], ["Vercel", "VERCEL"]];
 
   it.each(HOSTS)("%s: each event is sent at once, and one line says how to lose none", async (host, variable) => {
-    vi.stubEnv(variable, "shop");
+    vi.stubEnv(variable, variable === "VERCEL" ? "1" : "shop");
     const { events, sink } = collect();
     const obs = createObserver({ sink, siteSecret: SECRET, flushIntervalMs: 60_000 });
     obs.record(event(1));

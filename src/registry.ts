@@ -111,20 +111,30 @@ const DEVICE_RE = /\((?=[^()]*\bAndroid\b)(?![^()]*(?:compatible|https?:|www\.|@
 export function matchDeclaredBot(userAgent: string): BotRegistryEntry | null {
   if (!userAgent) return null;
   for (const { entry, regex } of UA_RULES) if (regex.test(userAgent)) return entry;
-  const self = SELF_NAMED_BOT_RE.exec(userAgent.slice(0, 1024).replace(DEVICE_RE, " ").replace(/@[\w.-]+/g, " "));
+  const cleaned = userAgent
+    .slice(0, 1024)
+    .replace(DEVICE_RE, " ")
+    .replace(/@[\w.-]+/g, " ")
+    .replace(/\blike\s+[\w.-]+(?:\/[\w.-]+)?/gi, " ");
+  const self = SELF_NAMED_BOT_RE.exec(cleaned);
   return self ? { name: self[0], pattern: "", operator: "unknown", actor: "other_bot", source: "" } : null;
 }
 
 /** What browsers, their engines and the systems below them call themselves. */
 const BROWSER_PRODUCT_RE =
-  /^(?:Mozilla|AppleWebKit|KHTML|Gecko|Version|Mobile|Safari|Chrome|Chromium|Edge?|EdgA|OPR|OPT|OPiOS|Opera|Presto|Firefox|Focus|Klar|Trident|SamsungBrowser|Silk|Vivaldi|YaBrowser|Yowser|YaApp_\w+|YaSearchBrowser|UCBrowser|Whale|DuckDuckGo|Ddg|Brave|Ecosia|GSA|MiuiBrowser|HuaweiBrowser|HeyTapBrowser|VivoBrowser|MQQBrowser|Konqueror|Epiphany|SeaMonkey|PaleMoon|Goanna|Waterfox|Ubuntu|Fedora|Build|Dalvik|CFNetwork|Darwin|\w+iOS)$/i;
+  /^(?:Mozilla|AppleWebKit|KHTML|Gecko|Version|Mobile|Safari|Chrome|Chromium|Edg(?:e|A|W)?|OPR|OPT|OPiOS|Opera|Presto|Firefox|Focus|Klar|Trident|SamsungBrowser|Silk|Vivaldi|YaBrowser|Yowser|YaApp_\w+|YaSearchBrowser|UCBrowser|Whale|DuckDuckGo|Ddg|Brave|Ecosia|GSA|MiuiBrowser|HuaweiBrowser|HeyTapBrowser|VivoBrowser|MQQBrowser|Konqueror|Epiphany|SeaMonkey|PaleMoon|Goanna|Waterfox|Iceweasel|LibreWolf|Orion|Lynx|w3m|E?Links|edbrowse|Dillo|NetSurf|Emacs|WebAppManager|Electron|Ubuntu|Fedora|Build|Dalvik|CFNetwork|Darwin|\w+iOS)$/i;
 
 /**
  * The first product in a User-Agent that is not a browser's, with its major version: `Agent-NovaAct/0`. Many
  * agents drive an ordinary browser and only add their name at the end. So do apps that show web pages.
  */
 export function unknownProductOf(userAgent: string): string | undefined {
-  const text = userAgent.slice(0, 1024).replace(/\([^()]*\)/g, " ");
+  let text = userAgent.slice(0, 1024);
+  for (let i = 0; i < 4; i++) {
+    const next = text.replace(/\([^()]*\)/g, " ");
+    if (next === text) break;
+    text = next;
+  }
   for (const [, name, major] of text.matchAll(/(?:^|\s)([a-z][\w.-]{1,39})\/v?(\d{1,6})/gi)) {
     // A serial number is nobody's business.
     if (!BROWSER_PRODUCT_RE.test(name!) && redactPath(`/${name}`) === `/${name}`) return `${name}/${major}`;
@@ -145,7 +155,11 @@ export function normalizeAgentUrl(raw: string): string | null {
 
 /** Finds a signer by its normalized `Signature-Agent` URL, or by its key-directory URL. */
 export function findSigner(agentUrl: string, extra: readonly SignerEntry[] = []): SignerEntry | null {
-  const matches = (s: SignerEntry) => s.agentUrls.some((u) => u === agentUrl || normalizeAgentUrl(u) === agentUrl) || s.directoryUrl === agentUrl;
+  const norm = normalizeAgentUrl(agentUrl) ?? agentUrl;
+  const matches = (s: SignerEntry) =>
+    s.agentUrls.some((u) => u === norm || normalizeAgentUrl(u) === norm) ||
+    s.directoryUrl === norm ||
+    normalizeAgentUrl(s.directoryUrl) === norm;
   return SIGNER_ALLOWLIST.find(matches) ?? extra.find(matches) ?? null;
 }
 
@@ -157,7 +171,8 @@ export function findBotByName(name: string): BotRegistryEntry | null {
 
 /** Finds who a platform means by the name of a bot that it verified. Some agents have no User-Agent of their own, only keys. */
 export function findByPlatformName(name: string): KnownBot | null {
-  return findBotByName(name) ?? SIGNER_ALLOWLIST.find((s) => s.platformNames?.includes(name.trim().toLowerCase())) ?? null;
+  const key = name.trim().toLowerCase();
+  return findBotByName(name) ?? SIGNER_ALLOWLIST.find((s) => s.name.toLowerCase() === key || s.platformNames?.includes(key)) ?? null;
 }
 
 /**

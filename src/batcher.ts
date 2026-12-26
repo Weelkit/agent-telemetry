@@ -37,7 +37,7 @@ export class EventBatcher {
   private timer: ReturnType<typeof setTimeout> | undefined;
   private draining: Promise<void> | undefined;
   private readonly courier: Courier;
-  private readonly stop = new AbortController();
+  private stop = new AbortController();
   private readonly maxBatch: number;
   private readonly interval: number;
   private readonly maxQueue: number;
@@ -80,6 +80,7 @@ export class EventBatcher {
   }
 
   private async drain(): Promise<void> {
+    this.stop = new AbortController();
     while (this.queue.length > 0) await this.courier.send(this.queue.splice(0, this.maxBatch), this.stop.signal);
     waiting.delete(this);
   }
@@ -104,6 +105,7 @@ export class EventBatcher {
       this.courier.drop(this.queue.length, "the process is stopping");
       this.queue = [];
     }
+    this.stop = new AbortController();
     waiting.delete(this);
   }
 }

@@ -21,8 +21,11 @@ const REFRESH_DATES_AFTER_MS = 7 * 86_400_000;
 async function load(url, { fetcher, pauseMs }) {
   for (let attempt = 0; ; attempt++) {
     try {
-      const res = await fetcher(url, { headers: { "user-agent": "ip-range-snapshot/1.0" }, signal: AbortSignal.timeout(15_000) });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const res = await fetcher(url, { redirect: "manual", headers: { "user-agent": "ip-range-snapshot/1.0" }, signal: AbortSignal.timeout(15_000) });
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => {});
+        throw new Error(`HTTP ${res.status || res.type || "redirect"}`);
+      }
       return await res.text();
     } catch (err) {
       if (attempt >= 2) throw err;

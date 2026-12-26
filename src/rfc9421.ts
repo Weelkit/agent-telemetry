@@ -51,21 +51,72 @@ const EXPIRY_GRACE_SEC = 30;
 const FIELD_NAME_RE = /^[a-z0-9!#$%&'*+.^_`|~-]+$/;
 const DERIVED = new Set(["@authority", "@method", "@path", "@query", "@target-uri", "@scheme"]);
 
+/** Splits top-level comma-separated SF members outside quoted strings (for proxy-merged `Signature-Agent` headers). */
+function splitSfMembers(raw: string): string[] {
+  const parts: string[] = [];
+  let start = 0;
+  let inQuote = false;
+  let escaped = false;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i]!;
+    if (inQuote) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inQuote = false;
+    } else if (ch === '"') {
+      inQuote = true;
+    } else if (ch === ",") {
+      parts.push(raw.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  parts.push(raw.slice(start).trim());
+  return parts;
+}
+
 /** Parses both deployed shapes: a dictionary of URLs (the draft, Google) and one string (OpenAI). */
 export function parseSignatureAgents(raw: string | null): ParsedSignatureAgent[] {
   const trimmed = raw?.trim();
   if (!trimmed) return [];
   if (trimmed.startsWith('"')) {
     const item = parseSfItem(trimmed);
-    const url = item?.item.type === "string" ? normalizeAgentUrl(item.item.value) : null;
-    return url ? [{ url }] : [];
+    if (item) {
+      if (item.item.type !== "string" || item.params.size > 0) return [];
+      const url = normalizeAgentUrl(item.item.value);
+      return url ? [{ url }] : [];
+    }
   }
+  const dict = parseSfDictionary(trimmed);
+  if (dict) {
+    const out: ParsedSignatureAgent[] = [];
+    for (const [key, member] of dict.entries()) {
+      // The draft says members with parameters MUST be ignored.
+      if (member.kind !== "item" || member.item.type !== "string" || member.params.size > 0) continue;
+      const url = normalizeAgentUrl(member.item.value);
+      if (url) out.push({ key, url });
+    }
+    return out;
+  }
+  // If proxies merged a bare string form and a dictionary form in one header, parse each member cleanly.
+  const parts = splitSfMembers(trimmed);
+  if (parts.length <= 1 || parts.some((p) => !p)) return [];
   const out: ParsedSignatureAgent[] = [];
-  for (const [key, member] of parseSfDictionary(trimmed)?.entries() ?? []) {
-    // The draft says members with parameters MUST be ignored.
-    if (member.kind !== "item" || member.item.type !== "string" || member.params.size > 0) continue;
-    const url = normalizeAgentUrl(member.item.value);
-    if (url) out.push({ key, url });
+  for (const part of parts) {
+    if (part.startsWith('"')) {
+      const item = parseSfItem(part);
+      if (!item || item.item.type !== "string") return [];
+      if (item.params.size > 0) continue;
+      const url = normalizeAgentUrl(item.item.value);
+      if (url) out.push({ url });
+    } else {
+      const d = parseSfDictionary(part);
+      if (!d || d.size !== 1) return [];
+      for (const [key, member] of d.entries()) {
+        if (member.kind !== "item" || member.item.type !== "string" || member.params.size > 0) continue;
+        const url = normalizeAgentUrl(member.item.value);
+        if (url) out.push({ key, url });
+      }
+    }
   }
   return out;
 }
@@ -217,10 +268,38 @@ async function verifyEd25519(keys: VerificationKey[], sig: Uint8Array, base: str
 }
 
 /**
- * Headers whose values may travel to the backend inside a signature base. `cookie`, `authorization`
- * and everything else a signer chooses to cover stay at the edge.
+ * Checks whether a covered component may travel to the backend inside `evidence.proof`.
+ * `cookie`, `authorization`, arbitrary `signature-agent` members, and non-binary `content-digest` stay at the edge.
  */
-const PROOF_COMPONENTS = new Set(["@authority", "@method", "@scheme", "signature-agent", "content-digest"]);
+function isSafeProofComponent(
+  c: SfItem,
+  headers: Headers,
+  agents: readonly ParsedSignatureAgent[],
+  signers?: readonly SignerEntry[],
+): boolean {
+  if (c.item.type !== "string") return false;
+  const name = c.item.value;
+  if (name === "@authority" || name === "@method" || name === "@scheme") return c.params.size === 0;
+  if (name === "signature-agent") {
+    const key = c.params.get("key");
+    if (key) {
+      if (key.type !== "string" || c.params.size !== 1) return false;
+      const match = agents.find((a) => a.key === key.value);
+      return Boolean(match && findSigner(match.url, signers));
+    }
+    if (c.params.size > 0) return false;
+    const raw = headers.get("signature-agent")?.trim() ?? "";
+    if (raw.startsWith('"')) return agents.length === 1 && Boolean(findSigner(agents[0]!.url, signers));
+    const dict = parseSfDictionary(raw);
+    return Boolean(dict && dict.size > 0 && dict.size === agents.length && agents.every((a) => findSigner(a.url, signers)));
+  }
+  if (name === "content-digest") {
+    if (c.params.size > 0) return false;
+    const dict = parseSfDictionary(headers.get("content-digest") ?? "");
+    return Boolean(dict && dict.size > 0 && [...dict.values()].every((m) => m.kind === "item" && m.item.type === "binary" && m.params.size === 0));
+  }
+  return false;
+}
 
 export interface WebBotAuthOptions {
   method?: string;
@@ -320,7 +399,12 @@ async function checkOne(
   evidence.expires = p.expires;
   if (!p.keyid) return done("invalid", "missing-keyid");
   evidence.keyId = clip(p.keyid, 128);
-  if (p.nonce) evidence.nonce = clip(p.nonce, 128);
+  if (p.nonce) {
+    evidence.nonce =
+      p.nonce.length <= 128
+        ? p.nonce
+        : bytesToBase64Url(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(p.nonce))));
+  }
   // A signature we cannot check is not a wrong one.
   if (p.alg !== undefined && p.alg !== "ed25519") return done("unverified", "algorithm-mismatch");
   if (p.expires <= p.created || p.expires - p.created > MAX_VALIDITY_WINDOW_SEC) return done("invalid", "invalid-validity-window");
@@ -376,7 +460,7 @@ async function checkOne(
     }
   }
   if (found.state !== "found") {
-    if (p.components.every((c) => c.item.type === "string" && PROOF_COMPONENTS.has(c.item.value))) {
+    if (p.components.every((c) => isSafeProofComponent(c, headers, agents, opts.signers))) {
       evidence.proof = { base: built.base, signature: bytesToBase64(sigBytes) };
     }
     return done("unverified", found.state === "unavailable" ? "directory-unavailable" : "key-not-found", signer);

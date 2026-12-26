@@ -17,12 +17,16 @@ export function isVercelRuntime(): boolean {
 
 /**
  * A host that may stop the process as soon as a response is out, by a variable that the host itself sets.
- * Netlify Functions run on AWS Lambda and have its variables.
+ * Netlify Functions run on AWS Lambda and may also set `NETLIFY`; Vercel without `waitUntil` stops after responding.
  */
-export function pausingHost(): "AWS Lambda" | "Cloud Run" | undefined {
+export function pausingHost(): "AWS Lambda" | "Cloud Run" | "Netlify" | "Vercel" | undefined {
   try {
     const env = typeof process !== "undefined" ? process.env : undefined;
-    return env?.AWS_LAMBDA_FUNCTION_NAME ? "AWS Lambda" : env?.K_SERVICE ? "Cloud Run" : undefined;
+    if (env?.AWS_LAMBDA_FUNCTION_NAME) return "AWS Lambda";
+    if (env?.K_SERVICE) return "Cloud Run";
+    if (env?.NETLIFY && env.NETLIFY !== "false" && env.NETLIFY !== "0") return "Netlify";
+    if (env?.VERCEL === "1") return "Vercel";
+    return undefined;
   } catch {
     return undefined; // Deno without --allow-env
   }

@@ -119,7 +119,8 @@
     ["Meta-ExternalAgent", "ai_training_crawler", "meta-externalagent/1.1", "printed"],
     ["meta-webindexer", "ai_search_crawler", "meta-webindexer/1.1", "printed"],
     ["meta-externalads", "other_bot", "meta-externalads/1.1", "printed"],
-    ["facebookexternalhit", "unfurler", "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)", "printed"]
+    ["facebookexternalhit", "unfurler", "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)", "printed"],
+    ["FacebookBot", "ai_training_crawler", "Mozilla/5.0 (compatible; FacebookBot/1.0; +https://developers.facebook.com/docs/sharing/webmasters/web-crawlers/)", "printed"]
   ] },
   { "page": "https://developer.amazon.com/amazonbot", "list": "https://amzndevresources.com/amazonbot/amznuser-ip-addresses.json", "bots": [
     ["Amzn-User", "ai_user_fetch", "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; Amzn-User/0.1) Chrome/143.0.0.0 Safari/537.36", "printed"]
@@ -135,6 +136,9 @@
   ] },
   { "page": "https://developers.cloudflare.com/browser-run/reference/automatic-request-headers/", "list": null, "bots": [
     ["CloudflareBrowserRenderingCrawler", "other_bot", "Mozilla/5.0 (compatible; CloudflareBrowserRenderingCrawler/1.0)", "built"]
+  ] },
+  { "page": "https://developers.cloudflare.com/ai-search/configuration/data-source/website/parse-types/", "list": null, "bots": [
+    ["Cloudflare-AI-Search", "ai_search_crawler", "Cloudflare-AI-Search", "printed"]
   ] },
   { "page": "https://parallel.ai/parallel-web-systems-bots", "list": "https://docs.parallel.ai/resources/shapbot.json", "bots": [
     ["ShapBot", "ai_search_crawler", "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; ShapBot/0.1.0", "printed"]

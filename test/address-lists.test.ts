@@ -111,6 +111,28 @@ describe("a bot at an address that is not on the bundled list", () => {
     expect((await visit("Claude-Agent/1.0", FAKE, 2 * DAY + 2 * HOUR))?.status).toBe("claimed");
     expect(fetched.map((f) => f.url)).toEqual([SAIL]);
   });
+
+  it("refreshes short-TTL stated feeds like Claude-Agent after 1 hour without waiting a full day", async () => {
+    const section = (name: string, id: string) => `[[prefix_sets]]\nname = "${name}"\nipv4_prefixes = [\n${[...bundled(id).filter((c) => !c.includes(":")), NEW].map((c) => `  "${c}",`).join("\n")}\n]\n`;
+    const service = (name: string, set: string, exhaustive: boolean) => `[[services]]\nname = "${name}"\nexhaustive = ${exhaustive}\nprefix_sets = ["${set}"]\n`;
+    answers[SAIL] = () =>
+      new Response(
+        [section("a", "anthropic-claude-agent"), section("u", "anthropic-claude-user"), section("c", "anthropic-claudebot"), service("Claude-Agent", "a", true), service("Claude-User", "u", false), service("ClaudeBot", "c", false)].join("\n"),
+      );
+    const { visit } = site();
+    await visit("Claude-Agent/1.0", NEW, 2 * HOUR);
+    await settle();
+    expect(fetched.map((f) => f.url)).toEqual([SAIL]);
+    expect((await visit("Claude-Agent/1.0", NEW, 2 * HOUR + 1000))?.status).toBe("verified");
+  });
+
+  it("cancels response body on non-200 answers", async () => {
+    const cancel = vi.fn(async () => {});
+    answers[PERPLEXITY] = () => ({ status: 503, body: { cancel } } as unknown as Response);
+    await site().visit("Perplexity-User/1.0", NEW, 2 * DAY);
+    await settle();
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("what goes out", () => {

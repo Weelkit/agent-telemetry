@@ -343,6 +343,7 @@ export function htmlToMarkdown(input: string): string {
       i = Math.min(t.match, to);
       continue;
     }
+    if (drop && RAW.has(t.name) && t.match === undefined) break;
     if (t.name === "br") top().text += "\n";
     else if (t.name === "hr") top().text += "\n\n---\n\n";
     else if (t.name === "img") {

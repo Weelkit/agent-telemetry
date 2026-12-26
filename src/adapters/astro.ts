@@ -25,7 +25,7 @@ import { warnOnce } from "../detached";
 import { cleanPrefix } from "../observer";
 import { cloudflareContext, isVercelRuntime } from "../platform";
 import type { TrustedPlatformContext } from "../types";
-import { answerOwnRoute, instrument, observerFor, prepare, vercelWaitUntil, visibleUrl, withControls, type AdapterOptions, type WaitUntil } from "./shared";
+import { answerOwnRoute, doneWatching, instrument, isFirstWatcher, observerFor, prepare, vercelWaitUntil, visibleUrl, withControls, type AdapterOptions, type WaitUntil } from "./shared";
 
 export interface AstroAdapterOptions extends Omit<AdapterOptions, "env"> {
   /** Runtime settings, needed on Cloudflare with Astro 6 or later. To name the environment instead, set WEELKIT_ENV. */
@@ -67,39 +67,43 @@ export function agentTelemetry(opts: AstroAdapterOptions = {}) {
   const middleware = async (context: AstroContextLike, next: () => Promise<Response>): Promise<Response> => {
     const { request } = context;
     const locals = context.locals as (CloudflareLocals & object) | undefined;
-    if (seen.has(request) || (locals && running.has(locals))) return next();
+    if (seen.has(request) || (locals && running.has(locals)) || !isFirstWatcher(request)) return next();
 
-    const ready = await prepare(async () => {
-      const ctx = peek(() => locals?.cfContext) ?? peek(() => locals?.runtime?.ctx);
-      const waitUntil: WaitUntil | undefined = ctx?.waitUntil ? (p) => ctx.waitUntil!(p) : vercelWaitUntil();
-      const observer = resolve(platformEnv ?? peek(() => locals?.runtime?.env), waitUntil);
-      if (context.isPrerendered) {
-        // For real pages this runs while the site is built, and Astro warns about every header that is read then.
-        if (!observer.ownRoute(new URL(request.url).pathname)) return undefined;
-        // `astro dev` asks us even when the 404 page is prerendered. The finished site would not.
-        warnOnce("astro-404", "Your 404 page is prerendered, so the finished site will not serve the browser script. Add agentTelemetryRoutes() from @weelkit/agent-telemetry/astro to `integrations` in your Astro config.");
-      }
-      const platform: TrustedPlatformContext = {
-        platform: "astro",
-        ...(cloudflareContext(request) ?? {
-          clientIp: peek(() => context.clientAddress) || undefined,
-          clientIpUnproven: !(trustClientAddress || ctx || isVercelRuntime()),
-        }),
-        waitUntil,
-      };
-      const view = { method: request.method, url: visibleUrl(request), headers: request.headers, native: request };
-      const proven = await observer.resolveEdge(view, platform);
-      return { observer, view, proven, own: await answerOwnRoute(observer, request, proven, view) };
-    });
-    if (!ready) return next();
-    if (ready.own) return ready.own;
-    if (context.isPrerendered) return next();
-    seen.add(request);
-    if (locals) running.add(locals);
     try {
-      return await instrument(ready.observer, request, ready.proven, next, ready.view);
+      const ready = await prepare(async () => {
+        const ctx = peek(() => locals?.cfContext) ?? peek(() => locals?.runtime?.ctx);
+        const waitUntil: WaitUntil | undefined = ctx?.waitUntil ? (p) => ctx.waitUntil!(p) : vercelWaitUntil();
+        const observer = resolve(platformEnv ?? peek(() => locals?.runtime?.env), waitUntil);
+        if (context.isPrerendered) {
+          // For real pages this runs while the site is built, and Astro warns about every header that is read then.
+          if (!observer.ownRoute(new URL(request.url).pathname)) return undefined;
+          // `astro dev` asks us even when the 404 page is prerendered. The finished site would not.
+          warnOnce("astro-404", "Your 404 page is prerendered, so the finished site will not serve the browser script. Add agentTelemetryRoutes() from @weelkit/agent-telemetry/astro to `integrations` in your Astro config.");
+        }
+        const platform: TrustedPlatformContext = {
+          platform: "astro",
+          ...(cloudflareContext(request) ?? {
+            clientIp: peek(() => context.clientAddress) || undefined,
+            clientIpUnproven: !(trustClientAddress || ctx || isVercelRuntime()),
+          }),
+          waitUntil,
+        };
+        const view = { method: request.method, url: visibleUrl(request), headers: request.headers, native: request };
+        const proven = await observer.resolveEdge(view, platform);
+        return { observer, view, proven, own: await answerOwnRoute(observer, request, proven, view) };
+      });
+      if (!ready) return await next();
+      if (ready.own) return ready.own;
+      if (context.isPrerendered) return await next();
+      seen.add(request);
+      if (locals) running.add(locals);
+      try {
+        return await instrument(ready.observer, request, ready.proven, next, ready.view);
+      } finally {
+        if (locals) running.delete(locals);
+      }
     } finally {
-      if (locals) running.delete(locals);
+      doneWatching(request);
     }
   };
   return withControls(middleware, controls);

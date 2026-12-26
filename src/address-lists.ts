@@ -32,8 +32,10 @@ export class AddressLists {
 
   /** Asks for a new copy if today's attempt is still open. False: the copy we have is the best there is for now. */
   refresh(feedId: string, nowMs: number, waitUntil?: (p: Promise<unknown>) => void): boolean {
-    const url = FEEDS.get(feedId)?.url;
-    if (!url || (this.matcher.ageSec(feedId, nowMs) ?? 0) * 1000 <= DAY_MS) return false;
+    const feed = FEEDS.get(feedId);
+    const url = feed?.url;
+    const maxAgeMs = Math.min(DAY_MS, Math.max(30 * 60_000, (feed?.mismatchMaxAgeHours ?? 24) * 3_600_000));
+    if (!url || (this.matcher.ageSec(feedId, nowMs) ?? 0) * 1000 <= maxAgeMs) return false;
     const last = this.asked.get(url) ?? -Infinity;
     if (nowMs - last < DAY_MS) return nowMs - last < 2 * FETCH_TIMEOUT_MS; // The answer may be on its way.
     this.asked.set(url, nowMs);
@@ -46,7 +48,10 @@ export class AddressLists {
     const res = await withTimeout(
       fetch(url, { redirect: "manual", headers: { "user-agent": "agent-telemetry (address lists)" }, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) }),
     );
-    if (res.status !== 200) return;
+    if (res.status !== 200) {
+      await res.body?.cancel().catch(() => {});
+      return;
+    }
     const text = await withTimeout(readCapped(res, MAX_LIST_BYTES));
     for (const [id, feed] of FEEDS) {
       if (feed.url !== url) continue;

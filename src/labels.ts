@@ -134,6 +134,10 @@ function fromRequest(event: RequestEvent, context: RequestContext): Label | null
 /** A browser under a false name. The page event may tell more. */
 const isDisguised = (known: Label | null) => known?.label === "unknown";
 
+/** An unverifiable self-named bot claim (e.g. a phone/browser UA containing "bot"). */
+const isUnverifiedSelfNamed = (identity: Identity | null | undefined) =>
+  Boolean(identity && identity.status === "claimed" && !identity.verifiable && identity.operator === "unknown");
+
 /** What the browser itself said, without the name in its User-Agent. */
 const IN_PAGE = 3;
 
@@ -164,7 +168,15 @@ export function labelPage(event: PageEvent, context: PageContext = {}): PageLabe
 
   const { sameClient: same } = binding;
   const known = !genuine ? null : context.request ? fromRequest(context.request, context) : binding.edgeKind === "automated" ? label("automation", "strong", "declared_automation") : null;
-  const disguised = same === true && isDisguised(known);
+  const unverifiedClaimedBrowser = Boolean(
+    genuine &&
+      same === true &&
+      context.request?.client.kind === "browser" &&
+      isUnverifiedSelfNamed(context.request.identity) &&
+      page.interacted &&
+      (page.automation & IN_PAGE) === 0,
+  );
+  const disguised = same === true && (isDisguised(known) || unverifiedClaimedBrowser);
   // Who sent this event. A name without proof does not outweigh what is known about the same visitor's request.
   const sender = event.identity ? fromIdentity(event.identity, {}) : null;
   if (sender && (sender.confidence !== "weak" || !(known && same === true))) return result(sender);
@@ -306,7 +318,14 @@ const expectsPageEvent = ({ client, request, tokenId }: RequestEvent) => client.
 function decideRequest(event: RequestEvent, context: RequestContext, tally: Tally): Label {
   const { own, unchecked, others, loads } = tally;
   const known = fromRequest(event, context);
-  const disguised = isDisguised(known);
+  const unverifiedClaimedBrowser = Boolean(
+    event.client.kind === "browser" &&
+      isUnverifiedSelfNamed(event.identity) &&
+      own.views > 0 &&
+      own.interacted > 0 &&
+      own.automation === 0,
+  );
+  const disguised = isDisguised(known) || unverifiedClaimedBrowser;
   if (known && !(disguised && own.views > 0)) return known;
   const name = bestName(tally);
   if (name && !(disguised && name.confidence === "weak")) return name;
@@ -479,7 +498,7 @@ export function createLabeler(options: LabelerOptions = {}): Labeler {
   /** The page views of one visitor with one token, oldest first. */
   const visitors = new Map<string, Order[]>();
   /** Who used a signature's nonce first. */
-  const nonces = new Map<string, { id: string; at: number; expires: number }>();
+  const nonces = new Map<string, { id: string; eventId: string; at: number; expires: number }>();
   const working = new Set<string>();
   let late = 0;
   let ignored = 0;
@@ -491,6 +510,7 @@ export function createLabeler(options: LabelerOptions = {}): Labeler {
       return undefined; // No answer is not an accusation.
     }
   };
+  const requestKey = (site: string, id: string) => `${site} ${id}`;
   const tokenKey = (site: string, id: string | null | undefined) => (id ? `${site} ${id}` : undefined);
   const tokenOf = (key: string): Token => {
     let token = tokens.get(key);
@@ -516,8 +536,8 @@ export function createLabeler(options: LabelerOptions = {}): Labeler {
     const context: RequestContext = { recheck: item.recheck, replayed: item.replayed, beaconWorks: working.has(event.site) };
     const tally = tokens.get(tokenKey(event.site, event.tokenId) ?? "") ?? newTally();
     const result = decideRequest(event, context, tally);
-    const isRepeat = tally.own.again > 0 && tally.own.opened === 0;
-    return { kind: "request", id, state, label: result, ...(event.referral && !isRepeat && !isProgram(result) ? { referral: event.referral } : {}), event: { ...event, net } };
+    const isRepeat = tally.own.again + tally.unchecked.again > 0 && tally.own.opened + tally.unchecked.opened === 0;
+    return { kind: "request", id: event.eventId, state, label: result, ...(event.referral && !isRepeat && !isProgram(result) ? { referral: event.referral } : {}), event: { ...event, net } };
   }
 
   /** Reports a label if it is new or different from the one reported before. */
@@ -536,7 +556,10 @@ export function createLabeler(options: LabelerOptions = {}): Labeler {
   function seat(id: string, item: TrackedPage, arrives: boolean, changed: Set<string>): void {
     if (!item.visitor) return;
     let views = visitors.get(item.visitor);
-    if (!views) visitors.set(item.visitor, (views = []));
+    if (!views) {
+      if (!arrives) return;
+      visitors.set(item.visitor, (views = []));
+    }
     const own: Order = [item.at, id];
     let from = 0;
     for (let to = views.length; from < to; ) {
@@ -547,6 +570,7 @@ export function createLabeler(options: LabelerOptions = {}): Labeler {
     if (arrives) views.splice(from, 0, own);
     else if (views[from]?.[1] === id) views.splice(from, 1);
     else return;
+    if (views.length === 0) visitors.delete(item.visitor);
     const crosses = from < maxPagesPerVisitor ? views[arrives ? maxPagesPerVisitor : maxPagesPerVisitor - 1] : undefined;
     const other = crosses && pages.get(crosses[1] as string);
     if (other) {
@@ -600,37 +624,55 @@ export function createLabeler(options: LabelerOptions = {}): Labeler {
   }
 
   function addRequest(event: RequestEvent, at: number, changed: Set<string>, touched: Set<string>): void {
-    if (requests.has(event.eventId)) return;
+    const reqKey = requestKey(event.site, event.eventId);
+    if (requests.has(reqKey)) return;
     const item: TrackedRequest = { event, at, recheck: recheck(event) };
     const pagesOf = (e: RequestEvent) => tokens.get(tokenKey(e.site, e.tokenId) ?? "")?.pages ?? [];
     const { signature } = event;
     if (signature?.outcome === "verified" && signature.nonce) {
       const nonce = `${signature.authority} ${signature.keyThumbprint} ${signature.nonce}`;
       const first = nonces.get(nonce);
-      if (first && first.id !== event.eventId && (first.at < at || (first.at === at && first.id < event.eventId))) item.replayed = true;
+      if (first && first.id !== reqKey && (first.at < at || (first.at === at && first.eventId < event.eventId))) item.replayed = true;
       else {
         // Events arrive in any order, so the one taken for the original may turn out to be the copy.
-        const copy = first && first.id !== event.eventId ? requests.get(first.id) : undefined;
+        const copy = first && first.id !== reqKey ? requests.get(first.id) : undefined;
         if (copy) {
           copy.replayed = true;
           touched.add(first!.id);
           for (const id of pagesOf(copy.event)) changed.add(id);
         }
-        nonces.set(nonce, { id: event.eventId, at, expires: (signature.expires ?? 0) * 1000 });
+        nonces.set(nonce, { id: reqKey, eventId: event.eventId, at, expires: (signature.expires ?? 0) * 1000 });
       }
     }
-    requests.set(event.eventId, item);
+    requests.set(reqKey, item);
     const key = tokenKey(event.site, event.tokenId);
     if (key) {
-      tokenOf(key).request = event.eventId;
+      tokenOf(key).request = reqKey;
       for (const id of pagesOf(event)) changed.add(id); // Page events can overtake the request.
     }
-    touched.add(event.eventId);
+    touched.add(reqKey);
   }
 
-  function forgetPage(id: string, item: TrackedPage): void {
+  function forgetRequest(id: string, item: TrackedRequest): void {
+    requests.delete(id);
+    const key = tokenKey(item.event.site, item.event.tokenId);
+    const token = key ? tokens.get(key) : undefined;
+    if (token?.request === id) {
+      token.request = undefined;
+      if (token.pages.size === 0) tokens.delete(key!);
+    }
+  }
+
+  function forgetPage(id: string, item: TrackedPage, changed?: Set<string>): void {
     pages.delete(id);
-    tokens.get(item.token ?? "")?.pages.delete(id);
+    if (item.token) {
+      const token = tokens.get(item.token);
+      if (token) {
+        token.pages.delete(id);
+        if (token.pages.size === 0 && !(token.request && requests.has(token.request))) tokens.delete(item.token);
+      }
+    }
+    if (item.visitor) seat(id, item, false, changed ?? new Set());
   }
 
   /** Lets go of a tenth at a time, so that the search for old ones does not happen for every event. */
@@ -643,7 +685,7 @@ export function createLabeler(options: LabelerOptions = {}): Labeler {
           if (requests.size <= target) break;
           if ((item.told === undefined) !== waiting) continue;
           if (waiting) tell(id, item, out);
-          requests.delete(id);
+          forgetRequest(id, item);
         }
       }
     }
@@ -653,10 +695,26 @@ export function createLabeler(options: LabelerOptions = {}): Labeler {
         forgetPage(id, item);
       }
     }
-    for (const map of [tokens, visitors, nonces] as Array<Map<string, unknown>>) {
-      for (const key of map.keys()) {
-        if (map.size <= maxTracked) break;
-        map.delete(key);
+    if (tokens.size > maxTracked) {
+      for (const [key, token] of tokens) {
+        if (tokens.size <= maxTracked) break;
+        if (token.pages.size === 0 && !(token.request && requests.has(token.request))) tokens.delete(key);
+      }
+    }
+    if (visitors.size > maxTracked) {
+      for (const [key, views] of visitors) {
+        if (visitors.size <= maxTracked) break;
+        for (const [, pageId] of [...views]) {
+          const item = pages.get(pageId as string);
+          if (item) forgetPage(pageId as string, item);
+        }
+        visitors.delete(key);
+      }
+    }
+    if (nonces.size > maxTracked) {
+      for (const key of nonces.keys()) {
+        if (nonces.size <= maxTracked) break;
+        nonces.delete(key);
       }
     }
   }
@@ -672,13 +730,20 @@ export function createLabeler(options: LabelerOptions = {}): Labeler {
           continue;
         }
         const at = Date.parse(event.ts);
-        if (at < nowMs - keepMs) late++;
+        if (Number.isFinite(keepMs) && at < nowMs - keepMs) late++;
         else if (event.kind === "page") addPage(event, at, changed, touched);
         else addRequest(event, at, changed, touched);
       }
       for (const id of touched) {
         const item = requests.get(id);
-        if (item && (item.told !== undefined || !undecided(describe(id, item).label))) tell(id, item, out);
+        if (!item) continue;
+        if (item.told !== undefined) {
+          tell(id, item, out);
+          continue;
+        }
+        const tally = tokens.get(tokenKey(item.event.site, item.event.tokenId) ?? "");
+        const hasPages = tally ? tally.own.views + tally.unchecked.views + tally.others.views > 0 : false;
+        if (hasPages || !undecided(describe(id, item).label)) tell(id, item, out);
       }
       for (const id of changed) if (pages.has(id)) tell(id, pages.get(id)!, out);
       trim(out);
@@ -711,14 +776,21 @@ export function createLabeler(options: LabelerOptions = {}): Labeler {
         if (due && (item.told === undefined || started.has(item.event.site))) tell(id, item, out);
       }
 
-      const limit = nowMs - keepMs;
-      for (const [id, item] of requests) if (item.at < limit) requests.delete(id);
-      for (const [id, item] of pages) if (item.at < limit) forgetPage(id, item);
-      for (const [key, { request, pages: views }] of tokens) if (views.size === 0 && !(request && requests.has(request))) tokens.delete(key);
-      for (const [key, views] of visitors) {
-        const left = views.filter(([at]) => !((at as number) < limit));
-        if (left.length === 0) visitors.delete(key);
-        else if (left.length < views.length) visitors.set(key, left);
+      if (Number.isFinite(keepMs)) {
+        const limit = nowMs - keepMs;
+        for (const [id, item] of requests) if (item.at < limit) forgetRequest(id, item);
+        for (const [id, item] of pages) if (item.at < limit) forgetPage(id, item);
+        for (const [key, { request, pages: views }] of tokens) if (views.size === 0 && !(request && requests.has(request))) tokens.delete(key);
+        for (const [key, views] of visitors) {
+          const left = views.filter(([at]) => !((at as number) < limit));
+          if (left.length === 0) visitors.delete(key);
+          else if (left.length < views.length) visitors.set(key, left);
+        }
+        if (working.size > 0) {
+          const activeSites = new Set<string>();
+          for (const { event } of requests.values()) activeSites.add(event.site);
+          for (const site of working) if (!activeSites.has(site)) working.delete(site);
+        }
       }
       for (const [nonce, { expires }] of nonces) if (expires < nowMs - HOUR) nonces.delete(nonce);
       return [...out.values()];

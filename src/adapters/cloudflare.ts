@@ -13,7 +13,7 @@
 import { warnOnce } from "../detached";
 import { cloudflareContext } from "../platform";
 import type { TrustedPlatformContext } from "../types";
-import { answerOwnRoute, instrument, isFirstWatcher, observerFor, prepare, vercelWaitUntil, withControls, type AdapterOptions, type TelemetryControls, type WaitUntil } from "./shared";
+import { answerOwnRoute, doneWatching, instrument, isFirstWatcher, observerFor, prepare, vercelWaitUntil, withControls, type AdapterOptions, type TelemetryControls, type WaitUntil } from "./shared";
 
 export type CloudflareAdapterOptions = AdapterOptions;
 
@@ -67,20 +67,24 @@ export function withAgentTelemetry(worker: any, opts: CloudflareAdapterOptions =
 
   async function watch(request: Request, env: unknown, ctx: ExecutionContextLike | undefined, run: () => Response | Promise<Response>): Promise<Response> {
     if (!isFirstWatcher(request)) return run();
-    const ready = await prepare(async () => {
-      const waitUntil: WaitUntil | undefined = ctx?.waitUntil ? (p) => ctx.waitUntil(p) : vercelWaitUntil();
-      const observer = resolve(env, waitUntil);
-      const platform: TrustedPlatformContext = {
-        platform: "cloudflare",
-        // Bun and Deno run `export default { fetch }` as well. There, anybody can send `cf-connecting-ip`.
-        ...(cloudflareContext(request) ?? { clientIp: request.headers.get("cf-connecting-ip") ?? undefined, clientIpUnproven: true }),
-        waitUntil,
-      };
-      const proven = await observer.resolveEdge(request, platform);
-      return { observer, proven, own: await answerOwnRoute(observer, request, proven) };
-    });
-    if (!ready) return run();
-    return ready.own ?? instrument(ready.observer, request, ready.proven, run);
+    try {
+      const ready = await prepare(async () => {
+        const waitUntil: WaitUntil | undefined = ctx?.waitUntil ? (p) => ctx.waitUntil(p) : vercelWaitUntil();
+        const observer = resolve(env, waitUntil);
+        const platform: TrustedPlatformContext = {
+          platform: "cloudflare",
+          // Bun and Deno run `export default { fetch }` as well. There, anybody can send `cf-connecting-ip`.
+          ...(cloudflareContext(request) ?? { clientIp: request.headers.get("cf-connecting-ip") ?? undefined, clientIpUnproven: true }),
+          waitUntil,
+        };
+        const proven = await observer.resolveEdge(request, platform);
+        return { observer, proven, own: await answerOwnRoute(observer, request, proven) };
+      });
+      if (!ready) return await run();
+      return ready.own ?? (await instrument(ready.observer, request, ready.proven, run));
+    } finally {
+      doneWatching(request);
+    }
   }
 
   if (typeof worker === "function") {

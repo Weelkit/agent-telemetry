@@ -43,6 +43,11 @@ async function start() {
       const signature = `t=${t},v1=${createHmac("sha256", secret).update(`${t}.${body}`).digest("hex")}`;
       return (await fetch(`http://127.0.0.1:${port}/`, { method: "POST", body, headers: { "x-telemetry-signature": signature } })).status;
     },
+    sendRaw: async (body: string, secret = SECRET) => {
+      const t = Math.floor(Date.now() / 1000);
+      const signature = `t=${t},v1=${createHmac("sha256", secret).update(`${t}.${body}`).digest("hex")}`;
+      return (await fetch(`http://127.0.0.1:${port}/`, { method: "POST", body, headers: { "x-telemetry-signature": signature } })).status;
+    },
     crash: () => new Promise((r) => (child.once("exit", r), child.kill("SIGKILL"))),
   };
 }
@@ -97,5 +102,16 @@ describe("examples/receiver", () => {
     expect(await r.send([bot(2)])).toBe(200);
     await until(() => Object.keys(labels()).length === 2);
     expect(Object.values(labels())).toEqual(["automation", "automation"]);
+  }, 30_000);
+
+  it("persists referral in labels.ndjson and returns 400 on malformed JSON after valid signature", async () => {
+    const r = await start();
+    expect(await r.sendRaw("{not-json")).toBe(400);
+    expect(await r.sendRaw(JSON.stringify({ v: 3 }))).toBe(400);
+    const referral = { source: "chatgpt", via: "referrer" } as const;
+    expect(await r.send([today(request(1, { referral })), today(page(1, { page: { interacted: true }, referral }))])).toBe(200);
+    await until(() => Object.keys(labels()).length === 2);
+    const rows = lines(/^labels/).map((l) => JSON.parse(l) as { referral?: { source: string } });
+    expect(rows.every((row) => row.referral?.source === "chatgpt")).toBe(true);
   }, 30_000);
 });

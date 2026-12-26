@@ -79,13 +79,30 @@ export function parseBeacon(raw: unknown): ParsedPage | null {
 }
 
 const isOwnHost = (name: string, host: string, publicHosts: readonly string[]) => name === host.toLowerCase() || parsePublicHosts(publicHosts).some((h) => h.host === name);
+const stripWww = (host: string) => host.toLowerCase().replace(/^www\./, "");
+
+function httpOriginHost(raw: string | null): string | null {
+  if (!raw) return null;
+  try {
+    const u = new URL(raw);
+    return u.protocol === "http:" || u.protocol === "https:" ? u.host.toLowerCase() : null;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Is this address the site's own? The browser script reports every referrer, because only the server knows all
  * names of the site. `Origin` is the one that the visitor sees, also behind a proxy that changes `Host`.
  */
 export function isOwnOrigin(origin: string, headers: Headers, host: string, publicHosts: readonly string[] = []): boolean {
-  return origin === headers.get("origin") || isOwnHost(origin.replace(/^\w+:\/\//, ""), host, publicHosts);
+  if (origin === headers.get("origin")) return true;
+  const target = httpOriginHost(origin);
+  if (!target) return false;
+  const bare = stripWww(target);
+  const reqOrigin = httpOriginHost(headers.get("origin"));
+  if (reqOrigin && stripWww(reqOrigin) === bare) return true;
+  return bare === stripWww(host) || parsePublicHosts(publicHosts).some((h) => stripWww(h.host) === bare);
 }
 
 /**

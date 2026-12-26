@@ -13,6 +13,7 @@ import {
   defaultKeyStore,
   explainRequest,
   findSigner,
+  parseSignatureAgents,
   parseSignatureBytes,
   parseSfItem,
   parseSignatureInputs,
@@ -663,5 +664,59 @@ describe("found by scripts/mutate.mjs: rules that no test guarded", () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const broken = { lookup: () => { throw new Error("bug"); } } as unknown as SignerKeyStore;
     expect(await check(await signed(), { keyStore: broken })).toEqual({ outcome: "invalid", reason: "verifier-error" });
+  });
+});
+
+describe("v0.3.0 Web Bot Auth & key-store hardening", () => {
+  it("normalizes up to 128 raw JWKs before hitting MAX_KEYS and prevents max-age=0 refresh floods", async () => {
+    const junkKeys = Array.from({ length: 40 }, () => ({ kty: "OKP", crv: "Ed25519", x: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" }));
+    const fetchKeyDirectory = vi.fn(async () => directory([...junkKeys, key.jwk], { "cache-control": "max-age=0" }));
+    const s = new SignerKeyStore();
+    expect(await check(await signed(), { keyStore: s, fetchKeyDirectory, waitForKeys: true })).toMatchObject({ outcome: "verified" });
+    // Even with max-age=0, invented keyids still wait 60s before re-fetching.
+    for (let i = 0; i < 5; i++) {
+      await check(await signed({ params: `created=${NOW - 5};expires=${NOW + 300};keyid="unknown-${i}";tag="web-bot-auth"` }), {
+        keyStore: s, fetchKeyDirectory, waitForKeys: true, nowMs: (NOW + 10) * 1000,
+      });
+    }
+    expect(fetchKeyDirectory).toHaveBeenCalledTimes(1);
+    // Non-200 and wrong content-type cancel response bodies.
+    const cancel = vi.fn(async () => {});
+    await check(await signed(), { keyStore: new SignerKeyStore(), fetchKeyDirectory: async () => ({ status: 503, body: { cancel } } as unknown as Response), waitForKeys: true });
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("restricts proof emission for unallowlisted signature-agent members and invalid content-digest, and hashes long nonces", async () => {
+    const emptyStore = new SignerKeyStore();
+    const fetchKeyDirectory = async () => new Response("", { status: 503 });
+    // Unallowlisted member alongside allowlisted member suppresses proof when covered as a dict or unallowlisted key.
+    const mixedDict = await signed({ agent: 'a="https://chatgpt.com", b="https://untrusted.example"', components: '"@authority" "signature-agent"', label: "a" });
+    expect((await check(mixedDict, { keyStore: emptyStore, fetchKeyDirectory }))?.proof).toBeUndefined();
+    const keyedBad = await signed({ agent: 'a="https://chatgpt.com", b="https://untrusted.example"', components: '"@authority" "signature-agent";key="b"', label: "b" });
+    expect((await check(keyedBad, { keyStore: emptyStore, fetchKeyDirectory }))?.proof).toBeUndefined();
+    // Non-binary content-digest suppresses proof; SF binary content-digest allows proof.
+    const badDigest = await signed({ components: '"@authority" "signature-agent" "content-digest"', headers: { "content-digest": "sha-256=not-binary" } });
+    expect((await check(badDigest, { keyStore: emptyStore, fetchKeyDirectory }))?.proof).toBeUndefined();
+    const goodDigest = await signed({ components: '"@authority" "signature-agent" "content-digest"', headers: { "content-digest": "sha-256=:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=:" } });
+    expect((await check(goodDigest, { keyStore: emptyStore, fetchKeyDirectory }))?.proof?.base).toContain('"content-digest"');
+
+    // Long nonce (>128 chars) is SHA-256 hashed to 43 base64url chars.
+    const longNonce = "n".repeat(200);
+    const ev = await check(await signed({ params: `created=${NOW - 5};expires=${NOW + 300};nonce="${longNonce}";keyid="${key.thumbprint}";tag="web-bot-auth"` }));
+    expect(ev?.nonce).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(ev?.nonce).not.toBe(longNonce);
+  });
+
+  it("parses proxy-merged string + dictionary Signature-Agent headers and preserves platform signed category actor", async () => {
+    expect(parseSignatureAgents('"https://other.example", g="https://agent.bot.goog"')).toEqual([
+      { url: "https://other.example" },
+      { key: "g", url: "https://agent.bot.goog" },
+    ]);
+    const edge = cloudflareVerdict({ verifiedBotCategory: "Search Engine Crawler", botManagement: { verifiedBot: true, signedAgent: true } });
+    const { event } = await explainRequest(
+      { method: "GET", url: SHOP, headers: new Headers({ "user-agent": "Custom/1.0" }) },
+      { platform: { platform: "cloudflare", edge } },
+    );
+    expect(event?.identity).toMatchObject({ status: "verified", class: "search_crawler", edgeCheck: { method: "signature", result: "match" } });
   });
 });

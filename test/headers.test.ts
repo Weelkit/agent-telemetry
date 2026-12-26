@@ -183,4 +183,37 @@ describe("one odd header proves nothing", () => {
     const row = people.find((r) => r.id === "ios17-chrome")!;
     expect((await see(row.headers)).client).toMatchObject({ kind: "browser", evidence: ["fm_navigate:strong", "al_present:weak"] });
   });
+
+  it("does not misclassify Chromium 76-79 behind a proxy stripping Sec-Fetch-Dest, RubyBrowser, or Emacs-w3m/Browsh/iCab", async () => {
+    const proxyStripped = await see({
+      "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36",
+      "sec-fetch-mode": "cors",
+      "sec-fetch-site": "same-origin",
+      accept: "application/json",
+    });
+    expect(proxyStripped.client.kind).toBe("unknown");
+
+    expect((await see({ "user-agent": "RubyBrowser/1.0", accept: "text/html" })).client.kind).toBe("unknown");
+    expect((await see({ "user-agent": "ruby/3.3.0", accept: "*/*" })).client.kind).toBe("http_client");
+
+    for (const ua of ["Emacs-w3m/1.4", "Browsh/1.8.0", "iCab/6.1"]) {
+      expect((await see({ "user-agent": ua, accept: "text/markdown, text/html" })).client.kind, ua).toBe("unknown");
+    }
+  });
+
+  it("non-web-bot-auth Signature-Input does not bypass hygiene drops, and www. self-referrals are stripped", async () => {
+    const apiPayment = await explainRequest({
+      method: "GET",
+      url: "https://site.example/api/items",
+      headers: new Headers({ "signature-input": 'sig1=("@authority");tag="agent-browser-auth"' }),
+    });
+    expect(apiPayment.tracked).toBe(false);
+    expect(apiPayment.dropReason).toBe("api");
+
+    const selfRef = await explainRequest(
+      { method: "GET", url: "https://shop.example/?utm_source=chatgpt.com", headers: new Headers({ ...NAV, "user-agent": CHROME, referer: "https://www.shop.example/home" }) },
+      { publicHosts: ["shop.example", "www.shop.example"] },
+    );
+    expect(selfRef.event?.referral).toBeNull();
+  });
 });

@@ -31,7 +31,19 @@ async function append(file, items) {
 
 const labeler = createLabeler();
 const saveLabels = createSaver((updates) =>
-  append(path.join(DATA, "labels.ndjson"), updates.map(({ kind, id, state, label, event }) => ({ kind, id, state, ts: event.ts, site: event.site, path: (event.page ?? event.request).path, ...label }))),
+  append(
+    path.join(DATA, "labels.ndjson"),
+    updates.map(({ kind, id, state, label, referral, event }) => ({
+      kind,
+      id,
+      state,
+      ts: event.ts,
+      site: event.site,
+      path: (event.page ?? event.request).path,
+      ...label,
+      ...(referral ? { referral } : {}),
+    })),
+  ),
 );
 /** What could not be saved is tried again with the next labels, and once a minute. */
 const label = (updates) => saveLabels(updates).catch((err) => console.error(`Labels are waiting: ${err.message}`));
@@ -66,7 +78,17 @@ async function receive(req, res) {
   let body = "";
   for await (const chunk of req.setEncoding("utf8")) if ((body += chunk).length > 5e6) return res.writeHead(413).end();
   if (!genuine(req.headers["x-telemetry-signature"], body)) return res.writeHead(401).end();
-  const events = JSON.parse(body).events.map(({ net: { ip, ...net }, ...event }) => ({ ...event, net })); // Addresses are not kept.
+  let events;
+  try {
+    const parsed = JSON.parse(body);
+    if (!Array.isArray(parsed?.events)) return res.writeHead(400).end();
+    events = parsed.events.map(({ net, ...event }) => {
+      const { ip, ...restNet } = net && typeof net === "object" ? net : {};
+      return { ...event, net: restNet };
+    }); // Addresses are not kept.
+  } catch {
+    return res.writeHead(400).end();
+  }
   if (events.length > 0) await keepEvents(events);
   res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ accepted: events.length, duplicates: 0, rejected: [] }));
   await label(labeler.add(events));

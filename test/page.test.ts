@@ -254,6 +254,7 @@ describe("where a visit came from", () => {
 
   it("the site itself is not a referrer, also behind a proxy that changes the Host header", async () => {
     expect((await post(snapshot({ r: SHOP })))!.page).not.toHaveProperty("referrerOrigin");
+    expect((await post(snapshot({ r: "https://www.shop.example" })))!.page).not.toHaveProperty("referrerOrigin");
     expect((await post(snapshot({ r: "https://news.example" })))!.page.referrerOrigin).toBe("https://news.example");
     const url = "http://localhost:3000/_a/e";
     for (const more of [{ url, headers: { "sec-fetch-site": "same-origin", origin: SHOP } }, { url, options: { publicHosts: ["shop.example"] } }] as Array<Parameters<typeof post>[1]>) {

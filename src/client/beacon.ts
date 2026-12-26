@@ -53,7 +53,7 @@ export interface BeaconPayload {
 }
 
 type Nav = Navigator & { userAgentData?: unknown };
-type NavEntry = PerformanceNavigationTiming & { activationStart?: number; serverTiming?: ReadonlyArray<{ name: string; description: string }> };
+type NavEntry = PerformanceNavigationTiming & { activationStart?: number; deliveryType?: string; serverTiming?: ReadonlyArray<{ name: string; description: string }> };
 
 export function initAgentBeacon(opts: BeaconOptions = {}): () => void {
   if (typeof document > "u") return () => {};
@@ -80,7 +80,7 @@ export function initAgentBeacon(opts: BeaconOptions = {}): () => void {
       how = d.prerendering || entry.activationStart ? "prerender" : entry.type;
       token = entry.serverTiming?.find((x) => x.name === "wk")?.description;
       // A copy that this browser kept brings back the same token for as long as it is kept, like a cookie.
-      if (token && entry.transferSize === 0) {
+      if (token && (entry.deliveryType === "cache" || (entry.transferSize === 0 && entry.encodedBodySize !== 0))) {
         token = undefined;
         cached = 1;
       }
@@ -93,7 +93,7 @@ export function initAgentBeacon(opts: BeaconOptions = {}): () => void {
 
   // A plain name only. This is where people paste email addresses by mistake.
   let utm = /[?&]utm_source=([\w.-]{1,64})(?![^&#?])/i.exec(loc.search)?.[1]!.toLowerCase();
-  let marker = /[?&](googsrc=ai-uk\b|oppref(?==[^&]))/.exec(loc.search)?.[1];
+  let marker = /[?&](googsrc=ai-uk(?=&|$)|oppref(?==[^&]))/.exec(loc.search)?.[1];
   let path!: string;
   let id!: string;
   let seq!: number;
@@ -202,12 +202,13 @@ export function initAgentBeacon(opts: BeaconOptions = {}): () => void {
     on(w, "popstate", step);
     for (const name of ["pushState", "replaceState"] as const) {
       const original = history[name];
-      history[name] = function (...args) {
+      const wrapped: History[typeof name] = function (this: History, ...args) {
         original.apply(this, args);
         step();
       };
+      history[name] = wrapped;
       undo.push(() => {
-        history[name] = original;
+        if (history[name] === wrapped) history[name] = original;
       });
     }
   }

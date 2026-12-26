@@ -33,19 +33,26 @@ interface Case {
 const CASES: Case[] = [
   { name: "a proven crawler", events: [request(1, bot("verified", "ip_snapshot", "match"))], expect: ["ai_training_crawler verified: address"] },
   { name: "a signed agent", events: [request(1, { ...(bot("verified", "signature", "match") as object), signature: signature("n1") })], expect: ["ai_training_crawler verified: signature"] },
+  { name: "a broken signature on a claimed signer", events: [request(1, { ...(bot("claimed", "signature", "invalid") as object), signature: { outcome: "invalid", reason: "signature-mismatch", signer: "https://chatgpt.com" } as never })], expect: ["ai_training_crawler weak: claimed_only"] },
+  { name: "a signature deferred because keys could not be fetched", events: [request(1, { ...(bot("claimed", "signature", "deferred") as object), signature: { outcome: "unverified", reason: "directory-unavailable", signer: "https://chatgpt.com" } as never })], expect: ["ai_training_crawler weak: claimed_only"] },
+  { name: "verified signature wins when platform and User-Agent disagree", events: [request(1, { ...(bot("verified", "signature", "match") as object), signature: signature("n1"), uaClaim: "Googlebot", conflicts: ["ua_vs_signature"], platform: { platform: "cloudflare", channel: "in_process", bot: { status: "verified", name: "GPTBot" } } as never })], expect: ["ai_training_crawler verified: signature"] },
+  { name: "the same signature at two distinct timestamps", events: [request(1, { ...(bot("verified", "signature", "match") as object), signature: signature("n-ts") }, 0), request(2, { ...(bot("verified", "signature", "match") as object), signature: signature("n-ts") }, 5)], expect: ["ai_training_crawler verified: signature", "ai_training_crawler weak: claimed_only signature_replayed"] },
   { name: "a crawler proven by the platform", events: [request(1, bot("verified", "platform", "match"))], expect: ["ai_training_crawler verified: platform"] },
   { name: "the same signature twice", events: [1, 2].map((n) => request(n, { ...(bot("verified", "signature", "match") as object), signature: signature("n1") })), expect: ["ai_training_crawler verified: signature", "ai_training_crawler weak: claimed_only signature_replayed"] },
   { name: "a crawler on an address list from 91 days ago", events: [request(1, bot("verified", "ip_snapshot", "match", { edgeCheck: { method: "ip_snapshot", result: "match", snapshotAgeSec: 91 * DAY } }))], expect: ["ai_training_crawler strong: address old_list"] },
   { name: "an impostor", events: [request(1, bot("mismatch", "ip_snapshot", "miss"))], expect: ["automation strong: spoofed_identity"] },
   { name: "a browser with a crawler's name", events: [request(1, { ...(bot("mismatch", "ip_snapshot", "miss") as object), client: { kind: "browser" } })], expect: ["unknown weak: spoofed_identity"] },
   { name: "a person with a crawler's name", events: [request(1, { ...(bot("mismatch", "ip_snapshot", "miss") as object), client: { kind: "browser" }, tokenId: token1 }), page(1, { page: { interacted: true, automation: 4 }, binding: { edgeKind: "automated" } })], expect: ["browser_interactive moderate: input spoofed_identity", "browser_interactive moderate: input spoofed_identity @headline"] },
+  { name: "an interactive browser carrying an unverifiable self-named bot token", events: [request(1, { identity: { name: "some-bot", operator: "unknown", class: "other_bot", status: "claimed", verifiable: false, edgeCheck: { method: "none", result: "not_run" } }, client: { kind: "browser" } }), page(1, { page: { interacted: true } })], expect: ["browser_interactive moderate: input spoofed_identity", "browser_interactive moderate: input spoofed_identity @headline"] },
   { name: "a crawler nobody can check, with an HTTP library", events: [request(1, { ...(bot("claimed", "none", "not_run") as object), client: { kind: "http_client" } })], expect: ["ai_training_crawler weak: claimed_only"] },
   { name: "a crawler nobody can check", events: [request(1, bot("claimed", "ip_snapshot", "no_coverage"))], expect: ["ai_training_crawler weak: claimed_only"] },
   { name: "a headless browser at the edge", events: [request(1, { client: { kind: "automated_browser" } })], expect: ["automation strong: declared_automation"] },
   { name: "curl", events: [request(1, http)], expect: ["automation strong: http_library"] },
   { name: "an MCP client", events: [request(1, { ...(http as object), request: { surface: "mcp", method: "POST", outcome: "resource" } })], expect: ["mcp_client strong: mcp"] },
+  { name: "an MCP tool call", events: [request(1, { ...(http as object), request: { surface: "mcp", method: "POST", outcome: "resource" }, mcp: { method: "tools/call", tool: "search_docs" } })], expect: ["mcp_client strong: mcp"] },
   { name: "a browser at the MCP address", events: [request(1, { request: { surface: "mcp", outcome: "resource" }, tokenId: null })], expect: ["unknown weak: "] },
   { name: "a visit with input", events: [request(1), page(1, { page: { interacted: true } })], expect: ["browser_interactive strong: input", "browser_interactive strong: input @headline"] },
+  { name: "a page view whose response status was unknown at the proxy", events: [request(1, { request: { status: null } }), page(1, { page: { interacted: true }, binding: { statusUnknown: true } })], expect: ["browser_interactive strong: input", "browser_interactive strong: input @headline"] },
   { name: "a visit without input", events: [request(1), page(1)], expect: ["browser_no_input moderate: no_input", "browser_no_input moderate: no_input @headline"] },
   { name: "input reported in a later snapshot, delivered first", events: [request(1), page(1, { page: { seq: 1, interacted: true, visibleMs: 10000 } }), page(1)], expect: ["browser_interactive strong: input", "browser_interactive strong: input @headline"] },
   { name: "every event delivered twice", events: [request(1), request(1), page(1), page(1), page(1, { page: { seq: 1, interacted: true } }), page(1, { page: { seq: 1, interacted: true } })], expect: ["browser_interactive strong: input", "browser_interactive strong: input @headline"] },
@@ -56,6 +63,7 @@ const CASES: Case[] = [
   { name: "an old phone whose page event never came is not called anything", events: [...busySite, request(1, { client: { kind: "unknown", evidence: ["insufficient_browser_evidence:weak"], browser: undefined }, hint: "unknown" })], expect: ["unknown weak: "] },
   { name: "a page view whose request event never came", events: [page(1, { page: { interacted: true, nav: "prerender" }, binding: { speculative: true } })], expect: ["browser_interactive strong: input @headline"] },
   { name: "webdriver says so in the page", events: [request(1), page(1, { page: { automation: 1, interacted: true } })], expect: ["automation strong: declared_automation", "automation strong: declared_automation @headline"] },
+  { name: "headless brand in Client Hints says so in the page", events: [request(1), page(1, { page: { automation: 2, interacted: true } })], expect: ["automation strong: declared_automation", "automation strong: declared_automation @headline"] },
   { name: "Googlebot runs the script", events: [request(1, { ...(bot("verified", "ip_snapshot", "match") as object), tokenId: "token00000000001" }), page(1, { binding: { edgeKind: "automated" } })], expect: ["ai_training_crawler verified: address", "ai_training_crawler verified: address @headline"] },
   { name: "a proven crawler whose browser says webdriver", events: [request(1, { ...(bot("verified", "ip_snapshot", "match") as object), tokenId: token1 }), page(1, { page: { automation: 5 }, binding: { edgeKind: "automated" } })], expect: ["ai_training_crawler verified: address", "ai_training_crawler verified: address @headline"] },
   { name: "curl posts a page event with the token of a cached page", events: [request(1), page(1, { page: { interacted: true, automation: 4 }, binding: { sameClient: false } })], expect: ["unknown weak: client_changed", "automation strong: declared_automation @headline"] },
@@ -318,6 +326,38 @@ describe("while events arrive", () => {
     for (const u of labelEvents(events)) count.set(u.label.label, (count.get(u.label.label) ?? 0) + 1);
     expect(Object.fromEntries(count)).toEqual({ browser_interactive: 50_000, browser_no_input: 50_000 });
     expect(performance.now() - start).toBeLessThan(10_000);
+  });
+
+  it("converges on client_changed, handles keepMs=Infinity, isolates sites, and suppresses unchecked repeats", () => {
+    // 1. client_changed emits on RequestEvent then revises when original client arrives.
+    const l1 = createLabeler();
+    expect(brief(l1.add([request(1), page(1, { binding: { sameClient: false } }, 1)], T0))).toEqual(["request final unknown", "page final browser_no_input"]);
+    expect(brief(l1.add([page(2, { page: { interacted: true }, binding: { tokenId: token1, sameClient: true } }, 2)], T0 + 2 * MIN))).toContain("request revised browser_interactive");
+
+    // 2. sweep(Infinity) and keepMs: Infinity do not throw or purge.
+    const l2 = createLabeler({ keepMs: Infinity });
+    l2.add([request(1), page(1)], T0);
+    expect(l2.sweep(Infinity)).toEqual([]);
+    expect(l2.stats).toMatchObject({ requests: 1, pages: 1 });
+
+    // 3. Same eventId across two sites do not collide in createLabeler().
+    const l3 = createLabeler();
+    l3.add([request(1, { site: "a.example" }), request(1, { site: "b.example" })], T0);
+    expect(l3.stats.requests).toBe(2);
+
+    // 4. Reload with sameClient: undefined suppresses repeat referral.
+    const r = labelEvents([
+      request(1, { referral: fromChatGpt }),
+      page(1, { page: { nav: "reload" }, binding: { sameClient: undefined } }),
+    ]).find((u) => u.kind === "request");
+    expect(r?.referral).toBeUndefined();
+
+    // 5. trim() keeps active tokens/visitors consistent when bounded by maxTracked.
+    const l4 = createLabeler({ maxTracked: 5, maxPagesPerVisitor: 2 });
+    const added = Array.from({ length: 10 }, (_, i) => [request(i), page(i)]).flat();
+    l4.add(added, T0);
+    expect(l4.stats.requests).toBeLessThanOrEqual(5);
+    expect(l4.stats.pages).toBeLessThanOrEqual(5);
   });
 });
 

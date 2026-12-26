@@ -92,8 +92,8 @@ A label is for example `ai_training_crawler`, `ai_user_fetch`, `browser_interact
 
 ## Checked on every change
 
-- Script: 1.5 KB gzipped. Server code: up to 61 KB gzipped, a third of it address lists.
+- Script: 1.5 KB gzipped. Server code: up to 63 KB gzipped, a third of it address lists.
 - 85 request shapes that real people send: none is labelled automation. We recorded 15 of them, 34 have a User-Agent from a public list of real devices, and 36 are built from documentation or source code.
-- 450,000 malformed or hostile requests: no exception, no false `verified`. One request costs less than 0.5 ms (99th percentile). The security code is broken on purpose in 132 places, and the tests notice each one.
+- 450,000 malformed or hostile requests: no exception, no false `verified`. One request costs less than 0.5 ms (99th percentile). The security code is broken on purpose in 141 places, and the tests notice each one.
 
 MIT. [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)

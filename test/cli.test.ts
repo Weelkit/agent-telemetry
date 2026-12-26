@@ -45,7 +45,8 @@ describe("explain", () => {
   });
 
   it.each([[["explain", "https://a.example", "--nope"], "--nope"], [["explain", "https://a.example", "-H", "broken"], "Not a header"], [["explain"], "Which address"], [["explain", "https://a.example", "--status", "abc"], "Not a status"],
-    [["explain", "https://a.example", "--ip", "x"], "Not an address"], [["explain", "https://a.example", "https://b.example"], "One address"], [["explain", "ftp://a.example"], "Not a web address"], [["explain", "mailto:jane@shop.example"], "Not a web address"], [["bogus"], "no command"], [["explain", "--log", "/nope.log"], "No such file"], [["explain", "--har", cli], "Cannot read"]])(
+    [["explain", "https://a.example", "--ip", "x"], "Not an address"], [["explain", "https://a.example", "https://b.example"], "One address"], [["explain", "ftp://a.example"], "Not a web address"], [["explain", "mailto:jane@shop.example"], "Not a web address"], [["bogus"], "no command"], [["explain", "--log", "/nope.log"], "No such file"], [["explain", "--har", cli], "Cannot read"],
+    [["explain", "https://a.example", "--log", "/nope.log"], "Choose one input"], [["explain", "--har", ""], "Which HAR file"], [["explain", "--log", ""], "Which log file"], [["explain", "https://a.example", "--content-type", ""], "Not a content type"], [["explain", "https://a.example", "--public-host", ""], "Not a public host"], [["explain", "https://a.example", "-X", ""], "Not a method"], [["explain", "--log", "."], "Not a file"], [["explain", "--har", "."], "Cannot read"]])(
     "%j is refused with a reason",
     async (args, reason) => {
       const { code, err } = await run(args);
@@ -55,24 +56,31 @@ describe("explain", () => {
     },
   );
 
+  it("--fetch errors exit 1 cleanly without a stack trace", async () => {
+    const { code, err } = await run(["explain", "http://127.0.0.1:1/", "--fetch"]);
+    expect(code).toBe(1);
+    expect(err).toContain("Could not fetch");
+    expect(err).not.toMatch(/\n\s+at /);
+  });
+
   it("sums up an access log, with addresses checked and terminal codes removed", async () => {
-    const line = (ip: string, target: string, ua: string) => `${ip} - - [22/Dec/2026:10:00:00 +0000] "GET ${target} HTTP/1.1" 200 5 "-" "${ua}"`;
-    const log = [line("66.249.66.1", "/a", "Googlebot/2.1"), line("66.249.66.1", "/a", "Googlebot/2.1"), line("9.9.9.9", "/b", "Googlebot/2.1"), line("66.249.66.1", "/c", "GPTBot/1.3"), line("9.9.9.9", "/\x1b[2J", "curl/8"), "junk"].join("\n");
+    const line = (ip: string, target: string, ua: string, status = 200) => `${ip} - - [22/Dec/2026:10:00:00 +0000] "GET ${target} HTTP/1.1" ${status} 5 "-" "${ua}"`;
+    const log = [line("66.249.66.1", "/a", "Googlebot/2.1"), line("66.249.66.1", "/a", "Googlebot/2.1"), line("9.9.9.9", "/b", "Googlebot/2.1"), line("66.249.66.1", "/c", "GPTBot/1.3"), line("9.9.9.9", "/\x1b[2J", "curl/8"), line("9.9.9.9", "//evil.example/d", "curl/8"), line("9.9.9.9", "/bad", "curl/8", 999), "junk"].join("\n");
     const { code, out } = await run(["explain", "--log", "-"], {}, log);
     expect(code).toBe(0);
     expect(out).toMatch(/Googlebot, verified +2 +\/a/);
     expect(out).toMatch(/Googlebot, claimed +1 +\/b/); // Google does not call its list complete.
     expect(out).toMatch(/GPTBot, claimed +1 +\/c/);
-    expect(out).toContain("1 line(s) could not be read");
+    expect(out).toContain("2 line(s) could not be read");
     expect(out).not.toContain("\x1b");
   });
 
   it("reads a HAR file", async () => {
     const file = path.join(dir, "a.har");
-    const entry = (url: string, mimeType: string) => ({ request: { method: "GET", url, headers: [{ name: ":authority", value: "x" }, { name: "User-Agent", value: "curl/8" }] }, response: { status: 200, content: { mimeType } } });
-    fs.writeFileSync(file, JSON.stringify({ log: { entries: [entry("https://shop.example/", "text/html"), entry("https://shop.example/a.css", "text/css"), {}] } }));
+    const entry = (url: string, mimeType: string, status = 200) => ({ request: { method: "GET", url, headers: [{ name: ":authority", value: "x" }, { name: "User-Agent", value: "curl/8" }] }, response: { status, content: { mimeType } } });
+    fs.writeFileSync(file, JSON.stringify({ log: { entries: [entry("https://shop.example/", "text/html"), entry("https://shop.example/a.css", "text/css"), entry("https://shop.example/pending", "text/html", 0), {}] } }));
     const { rows, notes } = JSON.parse((await run(["explain", "--har", file, "--json"])).out);
-    expect(rows).toEqual([{ who: "automation", requests: 1, topPath: "/" }, { who: "(not recorded: static_file)", requests: 1, topPath: "/a.css" }]);
+    expect(rows).toEqual([{ who: "automation", requests: 2, topPath: "/" }, { who: "(not recorded: static_file)", requests: 1, topPath: "/a.css" }]);
     expect(notes).toContain("1 entries could not be read.");
   });
 });
@@ -169,6 +177,22 @@ describe("doctor", () => {
     blocked.close();
 
     expect(await examine(new URL("http://127.0.0.1:1/"))).toMatchObject([{ name: "page", status: "fail" }]);
+
+    // Weak secret warning & missing visitor address check.
+    const clean = await site();
+    expect((await examine(new URL(clean.url), { secret: "short" })).at(-1)).toMatchObject({ name: "client address", status: "warn", found: expect.stringContaining("shorter than") });
+    clean.close();
+
+    const sNoIp = await site({}, {});
+    const noIpFetcher: typeof fetch = async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/_a/b.js" || url.pathname === "/_a/e") return fetch(`http://127.0.0.1:${sNoIp.port}${url.pathname}`, init);
+      const token = (await import("../src/token")).mintVisitToken(SECRET, { edgeKind: "browser" }, { host: url.host, path: url.pathname, clientIp: undefined, userAgent: String((init?.headers as Record<string, string>)["user-agent"] ?? "") });
+      return new Response('<script defer src="/_a/b.js"></script>', { status: 200, headers: { "content-type": "text/html", "server-timing": (await token).serverTiming } });
+    };
+    const noIpCheck = (await examine(new URL("https://shop.example/"), { secret: SECRET, fetcher: noIpFetcher })).at(-1)!;
+    expect(noIpCheck).toMatchObject({ name: "client address", status: "fail", found: "the server does not know the visitor's address" });
+    sNoIp.close();
   });
 
   it("exits with 1 when something is broken, and can send a test event", async () => {
@@ -195,6 +219,10 @@ describe("inspect", () => {
     expect(reasons.length).toBeGreaterThan(20);
     const html = inspectorPage({ nonce: "n", visitors: {}, origin: "http://127.0.0.1:1" });
     for (const reason of reasons) expect(html, reason).toMatch(new RegExp(`\\b${reason}:"[^"]{10,}"`));
+    for (const code of ["asks_for_markdown", "ua_unknown_product", "platform_low_bot_score", "ua_claimed_no_snapshot"]) {
+      expect(html, code).toContain(`${code}:`);
+    }
+    expect(html).toContain('u.label.confidence==="weak"?"claimed":u.label.confidence');
   });
 
   it("answers only this computer's own page", async () => {
@@ -218,8 +246,9 @@ describe("inspect", () => {
     await i.close();
   });
 
-  it("refuses a target elsewhere and a port in use, and stops on Ctrl+C", async () => {
+  it("refuses a target elsewhere, invalid ports, and a port in use, and stops on Ctrl+C", async () => {
     expect((await run(["inspect", "--target", "https://shop.example"])).err).toContain("must be on this computer");
+    expect(await run(["inspect", "--port", "abc"])).toMatchObject({ code: 2, err: expect.stringContaining("Not a port") });
     const i = await startInspector({ port: 0 });
     expect(await run(["inspect", "--port", new URL(i.url).port])).toMatchObject({ code: 2, err: expect.stringContaining("in use") });
     await i.close();

@@ -66,6 +66,7 @@ const MAX_BACKOFF_MS = 5 * 60_000;
 const MAX_RETRY_AFTER_MS = 60 * 60_000;
 const MAX_DIRECTORY_BYTES = 64 * 1024;
 const MAX_KEYS = 32;
+const MAX_RAW_KEYS = 128;
 const ACCEPTED_MEDIA_TYPES = new Set([
   "application/http-message-signatures-directory+json",
   "application/jwk-set+json",
@@ -112,7 +113,8 @@ function toSeconds(v: unknown): number | undefined {
 export async function normalizeKeys(raw: unknown): Promise<VerificationKey[]> {
   if (!Array.isArray(raw)) return [];
   const out: VerificationKey[] = [];
-  for (const jwk of raw.slice(0, MAX_KEYS) as JwkKey[]) {
+  for (const jwk of raw.slice(0, MAX_RAW_KEYS) as JwkKey[]) {
+    if (out.length >= MAX_KEYS) break;
     if (!jwk || typeof jwk !== "object" || jwk.kty !== "OKP" || jwk.crv !== "Ed25519") continue;
     if (typeof jwk.x !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(jwk.x)) continue;
     if (PUBLISHED_TEST_KEYS.has(jwk.x) || hasSmallOrder(jwk.x)) continue;
@@ -135,6 +137,7 @@ function ttlMs(res: Response, keys: readonly VerificationKey[], nowMs: number): 
   // A cache on the way says with `Age` how much of the time has already passed.
   const age = /^\s*(\d{1,9})\s*$/.exec(res.headers.get("age") ?? "");
   const base = cc.includes("no-store") || !maxAge ? POLICY_TTL_MS : (Number(maxAge[1]) - Number(age?.[1] ?? 0)) * 1000;
+  if (base <= 0) return 0;
   const runsOut = keys.map((k) => (k.expSec ?? Infinity) * 1000 - nowMs).filter((ms) => ms > 0);
   const clamped = Math.min(MAX_TTL_MS, Math.max(MIN_TTL_MS, Math.min(base, ...runsOut)));
   return clamped * (0.9 + Math.random() * 0.2); // spreads refreshes from many isolates
@@ -202,7 +205,7 @@ export class SignerKeyStore {
     if (e.inFlight && nowMs - e.lastAttemptMs < FETCH_TIMEOUT_MS * 2) return waitUntil ? null : e.inFlight;
     if (nowMs < e.retryAtMs) return null;
     // Covers invented key ids, keys that have run out, and any other reason to ask again right after an answer.
-    if (e.keys && nowMs <= e.freshUntilMs && nowMs - e.lastAttemptMs < UNKNOWN_KEY_REFRESH_MS) return null;
+    if (e.keys && nowMs - e.lastAttemptMs < UNKNOWN_KEY_REFRESH_MS) return null;
 
     e.lastAttemptMs = nowMs;
     const p: Promise<void> = runDetached(async () => {
@@ -220,9 +223,15 @@ export class SignerKeyStore {
     let res: Response | undefined;
     try {
       res = await withTimeout(fetcher(signer.directoryUrl));
-      if (res.status !== 200) throw new Error(`status ${res.status}`);
+      if (res.status !== 200) {
+        await res.body?.cancel().catch(() => {});
+        throw new Error(`status ${res.status}`);
+      }
       const type = (res.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
-      if (!ACCEPTED_MEDIA_TYPES.has(type)) throw new Error(`content type ${type || "missing"}`);
+      if (!ACCEPTED_MEDIA_TYPES.has(type)) {
+        await res.body?.cancel().catch(() => {});
+        throw new Error(`content type ${type || "missing"}`);
+      }
       const body = JSON.parse(await withTimeout(readCapped(res, MAX_DIRECTORY_BYTES))) as { keys?: unknown };
       if (!Array.isArray(body?.keys)) throw new Error("no list of keys");
       e.keys = await normalizeKeys(body.keys);

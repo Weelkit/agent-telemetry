@@ -38,6 +38,13 @@ export interface NodeTelemetryMiddleware extends TelemetryControls {
 
 const first = (v: string | string[] | undefined): string | undefined => (Array.isArray(v) ? v[0] : v)?.split(",")[0]!.trim() || undefined;
 
+const trustedHop = (v: string | string[] | undefined, trustProxy: number): string | undefined => {
+  const raw = Array.isArray(v) ? v.join(",") : v;
+  if (!raw) return undefined;
+  const hops = raw.split(",").map((h) => h.trim()).filter(Boolean);
+  return hops.length >= trustProxy ? hops[hops.length - trustProxy] : undefined;
+};
+
 function toWebHeaders(raw: IncomingHttpHeaders): Headers {
   const headers = new Headers();
   for (const [name, value] of Object.entries(raw)) {
@@ -62,12 +69,12 @@ function targetPath(target: string | undefined): string {
 }
 
 function requestUrl(req: NodeRequest, target: string | undefined, opts: NodeAdapterOptions): string {
-  const proxied = Boolean(opts.trustProxy && opts.trustProxy > 0);
-  const forwardedProto = proxied ? first(req.headers["x-forwarded-proto"]) : undefined;
+  const trustProxy = typeof opts.trustProxy === "number" && opts.trustProxy >= 1 ? Math.floor(opts.trustProxy) : 0;
+  const forwardedProto = trustProxy ? trustedHop(req.headers["x-forwarded-proto"], trustProxy)?.toLowerCase() : undefined;
   const encrypted = (req.socket as { encrypted?: boolean } | undefined)?.encrypted === true;
   const proto = forwardedProto === "https" || forwardedProto === "http" ? forwardedProto : encrypted ? "https" : "http";
   const candidates = [
-    proxied ? first(req.headers["x-forwarded-host"]) : undefined,
+    trustProxy ? trustedHop(req.headers["x-forwarded-host"], trustProxy) : undefined,
     first(req.headers.host) ?? first(req.headers[":authority"] as string | undefined),
     opts.site,
   ];
@@ -203,7 +210,7 @@ export function agentTelemetry(opts: NodeAdapterOptions = {}): NodeTelemetryMidd
   };
 
   const ownRoute = (obs: Observer, req: NodeRequest, res: ServerResponse, view: RequestLike, platform: TrustedPlatformContext): boolean => {
-    const route = obs.ownRoute(targetPath(req.url).split("?")[0]!);
+    const route = obs.ownRoute(targetPath(req.originalUrl ?? req.url).split("?")[0]!);
     if (route === "script" && (view.method === "GET" || view.method === "HEAD")) {
       res.writeHead(200, { ...SCRIPT_HEADERS, "content-length": Buffer.byteLength(BEACON_SCRIPT) });
       res.end(view.method === "GET" ? BEACON_SCRIPT : undefined);
@@ -215,7 +222,8 @@ export function agentTelemetry(opts: NodeAdapterOptions = {}): NodeTelemetryMidd
       try {
         body = await readBody(req, MAX_BEACON_BYTES);
       } finally {
-        res.writeHead(204, { "cache-control": "no-store" }).end();
+        if (!res.headersSent) res.writeHead(204, { "cache-control": "no-store" });
+        if (!res.writableEnded) res.end();
       }
       if (body) obs.record(await obs.observePage({ body, request: view, platform }), platform.waitUntil);
     }, platform);

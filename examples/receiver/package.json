@@ -2,5 +2,5 @@
   "private": true,
   "type": "module",
   "scripts": { "start": "node receiver.js" },
-  "dependencies": { "@weelkit/agent-telemetry": "^0.1.0" }
+  "dependencies": { "@weelkit/agent-telemetry": "^0.3.0" }
 }

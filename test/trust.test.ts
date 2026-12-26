@@ -185,6 +185,7 @@ describe("Next.js trusts Vercel headers only on Vercel", () => {
   it.each([
     // Its name, its group, and what the event says.
     ["chatgpt-operator", "ai_assistant", { name: "ChatGPT agent", operator: "openai", class: "ai_agent" }],
+    ["chatgpt-agent", "ai_assistant", { name: "ChatGPT agent", operator: "openai", class: "ai_agent" }],
     ["gptbot", "ai_crawler", { name: "GPTBot", operator: "openai", class: "ai_training_crawler" }],
     ["gpt-actions", "ai_assistant", { name: "gpt-actions", class: "ai_user_fetch" }],
     ["algolia", "search_engine_crawler", { name: "algolia", class: "search_crawler" }],
@@ -192,8 +193,9 @@ describe("Next.js trusts Vercel headers only on Vercel", () => {
     ["grove", "feed_fetcher", { name: "grove", class: "feed_reader" }],
     ["checkly", "monitor", { name: "Checkly", class: "monitor" }],
     ["an-agent-of-tomorrow", "agent", { name: "an-agent-of-tomorrow", class: "ai_agent" }],
-    // This group holds browsers for hire and search crawlers too, so it does not say that somebody trains on the page.
-    ["browserbase", "ai_crawler", { name: "browserbase", class: "other_bot" }],
+    ["browserbase", "ai_crawler", { name: "Browserbase", operator: "browserbase", class: "ai_agent" }],
+    // This group holds browsers for hire and search crawlers too, so an unknown bot here stays other_bot.
+    ["unknowncrawler", "ai_crawler", { name: "unknowncrawler", class: "other_bot" }],
     ["paypal", "webhook", { name: "paypal", class: "other_bot" }],
   ])("a bot that Vercel verified keeps its kind: %s in %s", async (name, category, identity) => {
     vi.stubEnv("VERCEL", "1");

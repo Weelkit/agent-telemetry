@@ -20,6 +20,13 @@ export const SCRIPT_HEADERS = {
 } as const;
 export { BEACON_SCRIPT, prepare };
 
+/** True when an object is a per-request Node/Bun/Deno adapter context rather than worker env bindings. */
+export function isPerRequestEnv(env: unknown): boolean {
+  if (typeof env !== "object" || env === null) return false;
+  const e = env as { incoming?: unknown; outgoing?: unknown; remoteAddr?: unknown; requestIP?: unknown };
+  return e.incoming !== undefined || e.outgoing !== undefined || e.remoteAddr !== undefined || typeof e.requestIP === "function";
+}
+
 /**
  * One observer per environment object on platforms that hand settings to each request, and a single
  * shared one elsewhere. The shared one owns the batch queue, so it must not be created per request.
@@ -30,9 +37,10 @@ export function observerFor(opts: AdapterOptions): { resolve(env: unknown, waitU
   const byEnv = new WeakMap<object, Observer>();
   return {
     resolve(env, waitUntil) {
-      if (!waitUntil || typeof env !== "object" || env === null) return (latest = shared ??= createObserver(opts));
-      let observer = byEnv.get(env);
-      if (!observer) byEnv.set(env, (observer = createObserver(opts, env)));
+      const workerEnv = typeof env === "object" && env !== null && !isPerRequestEnv(env) ? env : undefined;
+      if (!waitUntil || !workerEnv) return (latest = shared ??= createObserver(opts, workerEnv));
+      let observer = byEnv.get(workerEnv);
+      if (!observer) byEnv.set(workerEnv, (observer = createObserver(opts, workerEnv)));
       return (latest = observer);
     },
     controls: {
@@ -75,6 +83,11 @@ export function isFirstWatcher(request: object): boolean {
   }
   seen.add(request);
   return true;
+}
+
+/** Releases an async middleware's watch once its request has finished. */
+export function doneWatching(request: object): void {
+  seen.delete(request);
 }
 
 /**
