@@ -54,4 +54,13 @@ jobs:
           git switch -C registry/refresh
           git commit -m "chore: refresh crawler address lists" -- src/data/ip-snapshot.json
           git push --force origin registry/refresh
-          gh pr view registry/refresh --json state -q .state | grep -q OPEN || gh pr create --fill --head registry/refresh
+          if ! gh pr view registry/refresh --json state -q .state 2>/dev/null | grep -q OPEN; then
+            out=$(gh pr create --fill --head registry/refresh 2>&1) || {
+              if printf '%s' "$out" | grep -qi "not permitted to create or approve pull requests"; then
+                echo "::notice::Pushed refreshed crawler address lists to branch 'registry/refresh'. Enable 'Allow GitHub Actions to create and approve pull requests' in GitHub organization/repo Actions settings to open the PR automatically."
+              else
+                printf '%s\n' "$out" >&2
+                exit 1
+              fi
+            }
+          fi

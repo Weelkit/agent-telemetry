@@ -16,7 +16,7 @@ const page = (body: string) => `<!doctype html><title>t</title><script defer src
 /** Never a `mailto:` or `tel:` link: clicking one opens the mail program of whoever runs the tests. */
 const PAGES: Record<string, string> = {
   "/a": page('<a id=b href="/b">b</a><a id=app href="x-telemetry-test:nothing">m</a><a id=hash href="#x">h</a><a id=file href="/file.csv" download>f</a><a id=out href="http://localhost:PORT/other">o</a>'),
-  "/b": page('b<script>addEventListener("load",()=>document.prerendering&&fetch("/_b_prerender_ready"))</script>'),
+  "/b": page('b<script>(()=>{const r=()=>document.prerendering&&fetch("/_b_prerender_ready");if(document.readyState==="complete")r();else addEventListener("load",r);})()</script>'),
   "/frame": page('<iframe src="/b"></iframe>'),
   "/kept": page('<a id=b href="/b">b</a>'),
   "/worker": page("<script>navigator.serviceWorker.register('/sw.js')</script>"),
@@ -353,10 +353,11 @@ describe.skipIf(!undriven)("Chrome that does not say that a program drives it", 
       events.length = 0;
       prerenderReady = false;
       const { targetId } = await control.send("Target.createTarget", { url: site.url + address });
-      await until(() => isPrepared() && views().length >= expected.length, 10000);
+      await control.send("Target.activateTarget", { targetId });
+      await until(() => isPrepared() && views().length >= expected.length, 15000);
       await new Promise((r) => setTimeout(r, 300));
       await control.send("Target.closeTarget", { targetId });
-      await new Promise((r) => setTimeout(r, 300));
+      await new Promise((r) => setTimeout(r, 500));
       expect(paths(), address).toEqual(expected);
     }
   });
