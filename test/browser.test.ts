@@ -352,13 +352,15 @@ describe.skipIf(!undriven)("Chrome that does not say that a program drives it", 
     ] as const) {
       events.length = 0;
       prerenderReady = false;
-      const { targetId } = await control.send("Target.createTarget", { url: site.url + address });
+      const { browserContextId } = await control.send("Target.createBrowserContext");
+      const { targetId } = await control.send("Target.createTarget", { url: site.url + address, browserContextId });
       await control.send("Target.activateTarget", { targetId });
       await until(() => isPrepared() && views().length >= expected.length, 15000);
       await new Promise((r) => setTimeout(r, 300));
       await control.send("Target.closeTarget", { targetId });
       await new Promise((r) => setTimeout(r, 500));
-      expect(paths(), address).toEqual(expected);
+      await control.send("Target.disposeBrowserContext", { browserContextId });
+      expect(paths(), `${address} (prepared=${isPrepared()} ready=${prerenderReady})`).toEqual(expected);
     }
   });
 
